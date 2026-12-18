@@ -6,8 +6,18 @@ import { createRoot } from 'react-dom/client';
 import { HttpFetcher } from '@project/common';
 import WebsiteApp from './components/WebsiteApp';
 
+// Local video playback mounts this entry in an inner iframe with `?video=...`.
+// Hide the embedded iframe's shell handle so only the top-level App window displays `<nimi-shell>`.
+if (new URLSearchParams(window.location.search).has('video')) {
+    const shell = document.querySelector('nimi-shell');
+    if (shell instanceof HTMLElement) {
+        shell.setAttribute('hide-handle', '');
+        shell.style.display = 'none';
+    }
+}
+
 const fetcher = new HttpFetcher();
-const appBase = new URL(import.meta.env.BASE_URL.replace(/\/?$/, '/'), location.origin);
+const appBase = new URL(import.meta.env.BASE_URL.replace(/\/?$/, '/'), window.location.href);
 
 createRoot(document.querySelector('#root')!).render(
     <WebsiteApp

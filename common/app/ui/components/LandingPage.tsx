@@ -13,6 +13,7 @@ import type { VideoTabModel } from '@project/common';
 import VideoElementSelector from '@project/common/app/ui/components/VideoElementSelector';
 import LoadSubtitlesIcon from '@project/common/ui/components/LoadSubtitlesIcon';
 import RestoreIcon from '@mui/icons-material/Restore';
+import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import NoWrapButton from '@project/common/ui/components/NoWrapButton';
 
 const useStyles = makeStyles({
@@ -42,6 +43,7 @@ interface Props {
     onVideoElementSelected: (videoElement: VideoTabModel) => void;
     onRestoreLastSession: () => void;
     onOpenSubtitleTrackSelector: () => void;
+    onOpenNimiLab?: () => void;
 }
 
 export default function LandingPage({
@@ -57,6 +59,7 @@ export default function LandingPage({
     onVideoElementSelected,
     onRestoreLastSession,
     onOpenSubtitleTrackSelector,
+    onOpenNimiLab,
 }: Props) {
     const { t } = useTranslation();
     const classes = useStyles();
@@ -69,6 +72,9 @@ export default function LandingPage({
         buttonCount++;
     }
     if (showVideoElementSelector) {
+        buttonCount++;
+    }
+    if (onOpenNimiLab) {
         buttonCount++;
     }
 
@@ -223,6 +229,17 @@ export default function LandingPage({
                                     videoElements={videoElements}
                                     onVideoElementSelected={onVideoElementSelected}
                                 />
+                            )}
+                            {onOpenNimiLab && (
+                                <NoWrapButton
+                                    variant="outlined"
+                                    color="primary"
+                                    startIcon={<AutoAwesomeIcon fontSize="small" />}
+                                    onClick={onOpenNimiLab}
+                                    fullWidth
+                                >
+                                    Nimi AI Lab
+                                </NoWrapButton>
                             )}
                         </Box>
                     </Box>

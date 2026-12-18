@@ -186,6 +186,7 @@ interface PlayerProps {
     onError: (error: any) => void;
     onUnloadVideo: (url: string) => void;
     onCopy: (card: CardModel, postMineAction: PostMineAction | undefined, forceCapture?: ForceCaptureKind[]) => void;
+    onExplainSubtitle?: (subtitle: DisplaySubtitleModel, surroundingSubtitles: SubtitleModel[]) => void;
     onLoaded: (file: File[]) => void;
     onTabSelected: (tab: VideoTabModel) => void;
     onAnkiDialogRequest: () => void;
@@ -290,6 +291,7 @@ function PlayerComponent(
         onError,
         onUnloadVideo,
         onCopy,
+        onExplainSubtitle,
         onLoaded,
         onTabSelected,
         onAnkiDialogRequest,
@@ -1978,6 +1980,7 @@ function PlayerComponent(
                         disabledSubtitleTracks={disabledSubtitleTracks}
                         onSeek={handleSeekToTimestamp}
                         onCopy={handleCopyFromSubtitlePlayer}
+                        onExplainSubtitle={onExplainSubtitle}
                         onMouseOver={handleMouseOver}
                         onMouseOut={handleMouseOut}
                         onOffsetChange={handleOffsetChange}

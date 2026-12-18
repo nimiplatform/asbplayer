@@ -88,6 +88,8 @@ import CssBaseline from '@mui/material/CssBaseline';
 import { StyledEngineProvider } from '@mui/material/styles';
 import { useServiceWorker } from '@project/client/src/hooks/use-service-worker';
 import NeedRefreshDialog from '@project/common/app/ui/components/NeedRefreshDialog';
+import NimiLabDrawer, { type ActiveTutorTarget, type NimiLabTab } from '@project/client/src/nimi/NimiLabDrawer';
+import { useNimiStudyDeck } from '@project/client/src/nimi/use-nimi-study-deck';
 import type { DictionaryProvider } from '@project/common/dictionary-db';
 import type { LogProvider } from '@project/common/util/log';
 import { isFirefox } from '@project/common/environment';
@@ -356,8 +358,9 @@ function App({
     const videoChannelRef = useRef<VideoChannel>(null);
     const [videoPlayerSeekRequest, setVideoPlayerSeekRequest] = useState<SeekRequest>();
     const [width] = useWindowSize(!inVideoPlayer);
+    const [nimiLabOpen, setNimiLabOpen] = useState<boolean>(false);
     const drawerRatio = videoFrameRef.current ? 0.2 : 0.3;
-    const minDrawerSize = videoFrameRef.current ? 150 : 300;
+    const minDrawerSize = nimiLabOpen ? 380 : videoFrameRef.current ? 150 : 300;
     const drawerWidth = Math.max(minDrawerSize, width * drawerRatio);
     const copyHistoryRepository = useMemo(() => {
         if (extension.supportsCopyHistoryRequest) {
@@ -378,6 +381,24 @@ function App({
     copyHistoryItemsRef.current = copyHistoryItems;
     const [copyHistoryOpen, setCopyHistoryOpen] = useState<boolean>(false);
     const [statisticsOpen, setStatisticsOpen] = useState<boolean>(false);
+    const [nimiLabTab, setNimiLabTab] = useState<NimiLabTab>('tutor');
+    const [activeTutorTarget, setActiveTutorTarget] = useState<ActiveTutorTarget | undefined>(undefined);
+    const [nimiAbortVersion, setNimiAbortVersion] = useState<number>(0);
+    const {
+        state: nimiDeckState,
+        saveCard: saveNimiCard,
+        deleteCard: deleteNimiCard,
+        importGuestCards: importNimiGuestCards,
+        discardGuestCards: discardNimiGuestCards,
+        importFromCopyHistory: importNimiCopyHistory,
+        connectForStorage: connectNimiForStorage,
+        refreshFromNimiPc: refreshNimiDeck,
+    } = useNimiStudyDeck({
+        enabled: !inVideoPlayer,
+        onScopeCleared: useCallback(() => {
+            setNimiAbortVersion((version) => version + 1);
+        }, []),
+    });
     const [theaterMode, setTheaterMode] = useState<boolean>(playbackPreferences.theaterMode);
     const [hideSubtitlePlayer, setHideSubtitlePlayer] = useState<boolean>(playbackPreferences.hideSubtitleList);
     const [videoPopOut, setVideoPopOut] = useState<boolean>(false);
@@ -718,6 +739,7 @@ function App({
         const toggleInAppCopyHistory = async () => {
             await refreshCopyHistory();
             setStatisticsOpen(false);
+            setNimiLabOpen(false);
             setCopyHistoryOpen((copyHistoryOpen) => !copyHistoryOpen);
             setVideoFullscreen(false);
         };
@@ -741,6 +763,7 @@ function App({
     const handleOpenStatistics = useCallback(() => {
         const toggleInAppStatistics = () => {
             setCopyHistoryOpen(false);
+            setNimiLabOpen(false);
             setStatisticsOpen((statisticsOpen) => !statisticsOpen);
             setVideoFullscreen(false);
         };
@@ -794,6 +817,13 @@ function App({
         openStatisticsOverlay();
     }, [handleCloseStatisticsOverlay, openStatisticsOverlay, statisticsOverlayOpen]);
     const handleCloseCopyHistory = useCallback(() => setCopyHistoryOpen(false), []);
+    const handleOpenNimiLab = useCallback(() => {
+        setCopyHistoryOpen(false);
+        setStatisticsOpen(false);
+        setNimiLabOpen((open) => !open);
+        setVideoFullscreen(false);
+    }, []);
+    const handleCloseNimiLab = useCallback(() => setNimiLabOpen(false), []);
     const handleAppBarToggle = useCallback(() => {
         const newValue = !playbackPreferences.theaterMode;
         playbackPreferences.theaterMode = newValue;
@@ -1070,6 +1100,32 @@ function App({
     const handleManualFiles = useCallback(
         (files: FileWithId[]) => mediaSourcesController.importManualFiles(files),
         [mediaSourcesController]
+    );
+    const handleExplainSubtitle = useCallback(
+        (subtitle: DisplaySubtitleModel, surroundingSubtitles: SubtitleModel[]) => {
+            setActiveTutorTarget({
+                subtitle,
+                surroundingSubtitles,
+                sourceName: fileName || sources.videoFile?.file.name || '',
+            });
+            setNimiLabTab('tutor');
+            setCopyHistoryOpen(false);
+            setStatisticsOpen(false);
+            setNimiLabOpen(true);
+            setVideoFullscreen(false);
+        },
+        [fileName, sources.videoFile?.file.name]
+    );
+    const handleLoadGeneratedSubtitles = useCallback(
+        (srtFile: File, mediaFile?: File) => {
+            const incoming: FileWithId[] = [];
+            if (mediaFile) {
+                incoming.push({ file: mediaFile, id: uuidv4() });
+            }
+            incoming.push({ file: srtFile, id: uuidv4() });
+            handleManualFiles(incoming);
+        },
+        [handleManualFiles]
     );
     const handleRestoreLastSession = useCallback(
         () => mediaSourcesController.restoreSession(),
@@ -1659,8 +1715,8 @@ function App({
 
     const appBarHidden = sources.videoFile !== undefined && ((theaterMode && !videoPopOut) || videoFullscreen);
     const mobileDialogOpen =
-        settingsDialogOpen || copyHistoryOpen || statisticsOpen || ankiDialogOpen || subtitlePicker.open;
-    const effectiveDrawerOpen = !isMobile && (copyHistoryOpen || statisticsOpen) && !videoFullscreen;
+        settingsDialogOpen || copyHistoryOpen || statisticsOpen || nimiLabOpen || ankiDialogOpen || subtitlePicker.open;
+    const effectiveDrawerOpen = !isMobile && (copyHistoryOpen || statisticsOpen || nimiLabOpen) && !videoFullscreen;
 
     useDocumentThemeColor({
         disabled: inVideoPlayer,
@@ -1768,6 +1824,32 @@ function App({
                                 mediaInfoFetcher={fetchStatisticsMediaInfo}
                                 sx={isMobile ? undefined : { p: 2 }}
                             />
+                            <NimiLabDrawer
+                                asDialog={isMobile}
+                                open={nimiLabOpen}
+                                drawerWidth={drawerWidth}
+                                activeTab={nimiLabTab}
+                                onTabChange={setNimiLabTab}
+                                onClose={handleCloseNimiLab}
+                                uiLanguage={settings.language}
+                                subtitles={subtitles}
+                                sourceName={fileName || sources.videoFile?.file.name || ''}
+                                activeVideoFile={sources.videoFile?.file}
+                                tutorTarget={activeTutorTarget}
+                                copyHistoryItems={copyHistoryItems}
+                                deckState={nimiDeckState}
+                                onSaveCard={saveNimiCard}
+                                onDeleteCard={deleteNimiCard}
+                                onImportGuestCards={importNimiGuestCards}
+                                onDiscardGuestCards={discardNimiGuestCards}
+                                onImportCopyHistory={importNimiCopyHistory}
+                                onConnectForStorage={connectNimiForStorage}
+                                onRefreshDeck={refreshNimiDeck}
+                                onLoadGeneratedSubtitles={handleLoadGeneratedSubtitles}
+                                onJumpToSubtitle={handleJumpToSubtitle}
+                                onOpenInAnkiDialog={handleAnki}
+                                abortSignalVersion={nimiAbortVersion}
+                            />
                             {ankiDialogCard && (
                                 <AnkiDialog
                                     open={ankiDialogOpen}
@@ -1854,6 +1936,7 @@ function App({
                                 onClose={nothingLoaded ? undefined : handleClose}
                                 onOpenCopyHistory={handleOpenCopyHistory}
                                 onOpenStatistics={supportsDictionaryStatistics ? handleOpenStatistics : undefined}
+                                onOpenNimiLab={handleOpenNimiLab}
                                 onDownloadSubtitleFilesAsSrt={handleDownloadSubtitleFilesAsSrt}
                                 onDownloadSubtitleTimeline={handleDownloadSubtitleTimeline}
                                 onOpenSettings={handleOpenSettings}
@@ -1894,6 +1977,7 @@ function App({
                                         onVideoElementSelected={handleVideoElementSelected}
                                         onRestoreLastSession={handleRestoreLastSession}
                                         onOpenSubtitleTrackSelector={handleOpenSubtitleTrackSelector}
+                                        onOpenNimiLab={handleOpenNimiLab}
                                     />
                                 )}
                                 <DragOverlay dragging={dragging} logoUrl={logoUrl} loading={loading} />
@@ -1916,6 +2000,7 @@ function App({
                                     profile={profile}
                                     playbackPreferences={playbackPreferences}
                                     onCopy={handleCopy}
+                                    onExplainSubtitle={handleExplainSubtitle}
                                     onError={handleError}
                                     onUnloadVideo={handleUnloadVideo}
                                     onLoaded={handleFilesLoaded}

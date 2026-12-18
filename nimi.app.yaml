@@ -1,0 +1,58 @@
+schema_version: 2
+app_id: io.github.nimiplatform.asbplayer
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - managed-web
+  - web
+locales:
+  en:
+    display_name: asbplayer
+    summary: Local-first video and audio subtitle player for language immersion and sentence mining, with AI subtitle tutoring, optional AI transcription, and Nimi PC study decks.
+  zh:
+    display_name: asbplayer 字幕精听工坊
+    summary: 本地优先的音视频字幕精听与生词采句工坊，支持 AI 字幕精讲与制卡、可选 AI 语音转写字幕及 Nimi PC 生词卡组同步。
+surface_tone: auto
+access_mode: guest-preview
+public_slug: asbplayer
+routing_mode: spa
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: tutor
+    capability_contract: text.generate
+    label: AI Subtitle Tutor
+    description: Explains grammar, idioms, pitch/register, and cultural nuance for active or selected subtitle lines with surrounding context and drafts structured bilingual flashcards.
+    required: true
+  - slot_id: transcribe
+    capability_contract: audio.transcribe
+    label: AI Subtitle Transcriber
+    description: Optional speech-to-text model that transcribes local audio or video tracks into timed SRT/VTT cues loaded directly into asbplayer.
+    required: false
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: client/dist
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: client/dist
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: client/dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4419
+  web:
+    command: pnpm run dev:web
+    local_port: 4419
+metadata:
+  icon: assets/icon.png
+  homepage_url: https://github.com/nimiplatform/asbplayer
+  support_url: https://github.com/nimiplatform/asbplayer/issues

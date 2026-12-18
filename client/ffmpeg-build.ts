@@ -61,6 +61,7 @@ export const createFfmpegBuildConfig = async ({
     return {
         define: runtimeDefines(metadata),
         // Vite treats *.gz as Content-Encoding: gzip; .tgz preserves the archive bytes for hashing.
-        copyTargets: [{ src: archivePath, dest: 'ffmpeg', rename: 'runtime.tgz' }],
+        // Normalize Windows backslashes so vite-plugin-static-copy's glob matcher resolves the archive cleanly.
+        copyTargets: [{ src: archivePath.replace(/\\/g, '/'), dest: 'ffmpeg', rename: 'runtime.tgz' }],
     };
 };

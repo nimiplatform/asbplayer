@@ -29,6 +29,7 @@ import ListItemIcon from '@mui/material/ListItemIcon';
 import Popover from '@mui/material/Popover';
 import ErrorIcon from '@mui/icons-material/Error';
 import BarChartIcon from '@mui/icons-material/BarChart';
+import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import { clipboardWrite } from '@project/common/util/clipboard';
 import useConfirmation from '@project/common/ui/hooks/use-confirmation';
 import { iosStatusBarClearanceTop } from '@project/common/ui/components/PanelDialog';
@@ -49,6 +50,7 @@ interface BarProps {
     onOpenCopyHistory: () => void;
     onCopyLastError: (error: string) => void;
     onOpenStatistics?: () => void;
+    onOpenNimiLab?: () => void;
 }
 
 interface StyleProps {
@@ -154,6 +156,7 @@ export default function Bar({
     onDownloadSubtitleTimeline,
     onCopyLastError,
     onOpenStatistics,
+    onOpenNimiLab,
 }: BarProps) {
     const classes = useStyles({ drawerWidth });
     const { t } = useTranslation();
@@ -279,6 +282,19 @@ export default function Bar({
                         </IconButton>
                     </Tooltip>
                     <Box sx={{ display: 'flex', alignItems: 'center' }}>
+                        {onOpenNimiLab && (
+                            <Tooltip title={lang.toLowerCase().startsWith('zh') ? 'Nimi AI 精听工坊' : 'Nimi AI Lab'}>
+                                <IconButton
+                                    edge="end"
+                                    color="inherit"
+                                    aria-label="Nimi AI Lab"
+                                    className={`${classes.drawerButton}${drawerOpen ? ` ${classes.drawerButtonShift}` : ''}`}
+                                    onClick={onOpenNimiLab}
+                                >
+                                    <AutoAwesomeIcon />
+                                </IconButton>
+                            </Tooltip>
+                        )}
                         <CopyHistoryTooltip title={t('bar.miningHistory')} show={!drawerOpen}>
                             <IconButton
                                 edge="end"

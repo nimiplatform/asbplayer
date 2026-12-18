@@ -2,7 +2,7 @@
 <html lang="<%= defaultLanguage %>">
     <head>
         <meta charset="utf-8" />
-        <link rel="icon" href="/favicon.ico" />
+        <link rel="icon" href="./favicon.ico" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <meta name="theme-color" content="#1e1e1e" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -33,12 +33,13 @@
         <meta property="og:url" content="<%- url %>" />
         <meta property="og:title" content="<%= projectName %>" />
         <meta property="og:description" content="Browser-based media player for mining sentences from subtitles." />
-        <meta property="og:image" content="/logo512.png" />
-        <link rel="apple-touch-icon" href="/logo192.png" />
+        <meta property="og:image" content="./logo512.png" />
+        <link rel="apple-touch-icon" href="./logo192.png" />
         <%- plausible %>
         <title><%= projectName %></title>
     </head>
     <body>
+        <nimi-shell app-id="io.github.nimiplatform.asbplayer" access-mode="guest-preview" surface-tone="auto"></nimi-shell>
         <noscript>You need to enable JavaScript to run this app.</noscript>
         <div id="root"></div>
         <script type="module" src="/src/index.tsx"></script>

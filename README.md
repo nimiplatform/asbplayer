@@ -13,6 +13,8 @@
 
 # asbplayer
 
+> **Nimi App Adaptation (`nimi` branch):** Adapted from [asbplayer/asbplayer](https://github.com/asbplayer/asbplayer) (baseline commit `d0966884f64b9d880c7c1441ed80bad30570395b`, license `AGPL-3.0-or-later` preserved unchanged) for Nimi Desktop (`managed-web`) and Hosted Web (`web`) in `guest-preview` mode (`app_id: io.github.nimiplatform.asbplayer`, `public_slug: asbplayer`). Adds the Nimi AI Subtitle Tutor (`tutor`, `text.generate`), optional AI Subtitle Transcriber (`transcribe`, `audio.transcribe`), and Nimi PC study deck sync (`asbplayer/v1/mined-cards.json` + optional media assets) with strict guest isolation while preserving offline local playback, subtitle loading, and optional AnkiConnect export.
+
 **asbplayer** is a browser-based media player and Chrome extension developed for language learners who learn their target language through subtitled media. With asbplayer, you can:
 
 - **Easily create high-quality, multimedia flashcards** out of subtitled videos.
