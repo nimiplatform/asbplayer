@@ -88,7 +88,8 @@ import CssBaseline from '@mui/material/CssBaseline';
 import { StyledEngineProvider } from '@mui/material/styles';
 import { useServiceWorker } from '@project/client/src/hooks/use-service-worker';
 import NeedRefreshDialog from '@project/common/app/ui/components/NeedRefreshDialog';
-import NimiLabDrawer, { type ActiveTutorTarget, type NimiLabTab } from '@project/client/src/nimi/NimiLabDrawer';
+import NimiLabDrawer from '@project/client/src/nimi/NimiLabDrawer';
+import type { ActiveTutorTarget, NimiLabTab } from '@project/client/src/nimi/NimiLabDrawer';
 import { useNimiStudyDeck } from '@project/client/src/nimi/use-nimi-study-deck';
 import type { DictionaryProvider } from '@project/common/dictionary-db';
 import type { LogProvider } from '@project/common/util/log';
@@ -388,14 +389,13 @@ function App({
         state: nimiDeckState,
         saveCard: saveNimiCard,
         deleteCard: deleteNimiCard,
-        importGuestCards: importNimiGuestCards,
-        discardGuestCards: discardNimiGuestCards,
+        importLocalCardsToNimiPc,
         importFromCopyHistory: importNimiCopyHistory,
-        connectForStorage: connectNimiForStorage,
-        refreshFromNimiPc: refreshNimiDeck,
+        saveDeckToNimiPc,
+        loadDeckFromNimiPc,
     } = useNimiStudyDeck({
         enabled: !inVideoPlayer,
-        onScopeCleared: useCallback(() => {
+        onCancelInFlight: useCallback(() => {
             setNimiAbortVersion((version) => version + 1);
         }, []),
     });
@@ -1840,11 +1840,10 @@ function App({
                                 deckState={nimiDeckState}
                                 onSaveCard={saveNimiCard}
                                 onDeleteCard={deleteNimiCard}
-                                onImportGuestCards={importNimiGuestCards}
-                                onDiscardGuestCards={discardNimiGuestCards}
+                                onImportLocalCards={importLocalCardsToNimiPc}
                                 onImportCopyHistory={importNimiCopyHistory}
-                                onConnectForStorage={connectNimiForStorage}
-                                onRefreshDeck={refreshNimiDeck}
+                                onSaveDeckToNimiPc={saveDeckToNimiPc}
+                                onLoadDeckFromNimiPc={loadDeckFromNimiPc}
                                 onLoadGeneratedSubtitles={handleLoadGeneratedSubtitles}
                                 onJumpToSubtitle={handleJumpToSubtitle}
                                 onOpenInAnkiDialog={handleAnki}

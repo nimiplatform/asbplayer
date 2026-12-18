@@ -1,7 +1,10 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
+import { isNimiStorageNotFoundError } from '@nimiplatform/sdk/app';
 import type { NimiJsonValue } from '@nimiplatform/sdk/contracts';
 import type { CopyHistoryItem } from '@project/common';
 import { humanReadableTime } from '@project/common/util';
+
+export { isNimiStorageNotFoundError };
 
 export const MINED_CARDS_STORAGE_PATH = 'asbplayer/v1/mined-cards.json';
 export const MINED_ASSETS_PREFIX = 'asbplayer/v1/assets/';
@@ -44,31 +47,6 @@ export interface MinedCardsDocumentV1 {
 }
 
 export type RuntimeStorageSurface = Pick<NimiAppScope['client']['storage'], 'readJson' | 'writeJson' | 'assets'>;
-
-/**
- * Live Nimi Runtime `storage.readJson` / `assets.stat` / `assets.read` throws
- * `BridgeError` with hyphenated `code: 'not-found'` and `message: 'not-found'` (no `.status`).
- */
-export function isNotFoundError(error: unknown): boolean {
-    if (!error || typeof error !== 'object') return false;
-    const record = error as {
-        name?: unknown;
-        code?: unknown;
-        reasonCode?: unknown;
-        status?: unknown;
-        statusCode?: unknown;
-        message?: unknown;
-    };
-    if (record.status === 404 || record.statusCode === 404) return true;
-    const combined =
-        `${String(record.name ?? '')} ${String(record.code ?? '')} ${String(record.reasonCode ?? '')} ${String(record.message ?? '')}`.toLowerCase();
-    return (
-        combined.includes('not-found') ||
-        combined.includes('not_found') ||
-        combined.includes('not found') ||
-        combined.includes('enoent')
-    );
-}
 
 /**
  * Normalizes payloads to strict `NimiJsonValue` via JSON round-trip so `undefined`
@@ -189,7 +167,7 @@ export async function readRuntimeMinedCards(
             sizeBytes: doc.sizeBytes,
         };
     } catch (error) {
-        if (isNotFoundError(error)) {
+        if (isNimiStorageNotFoundError(error)) {
             return {
                 found: false,
                 cards: [],

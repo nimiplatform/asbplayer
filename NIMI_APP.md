@@ -18,10 +18,10 @@ All AI routing and credentials are managed by Nimi Center on your Nimi PC—asbp
 
 ## Data handling and storage
 
-- **Guest Preview mode (before connecting Nimi):** Mined study cards and AI notes are stored locally in an isolated browser guest store (`asbplayer-nimi-guest-cards-v1`) and are **not** synced to your Nimi PC. Local video/audio playback and upstream browser mining history remain strictly local.
+- **Local-first before connecting Nimi:** Mined study cards and AI notes are stored locally in an isolated browser store (`asbplayer-nimi-guest-cards-v1`) and are **not** synced to your Nimi PC until you explicitly save or load from Nimi PC. Local video/audio playback and upstream browser mining history remain strictly local.
 - **Connected Nimi PC mode:** Mined study cards and decks are saved to Nimi PC Runtime managed storage (`asbplayer/v1/mined-cards.json`), with optional audio/screenshot attachments stored in Runtime managed assets (`asbplayer/v1/assets/...`).
-- **Explicit guest-to-account import:** If you connect to your Nimi PC while non-empty guest mined cards exist, asbplayer prompts you once to explicitly **Import** or **Discard** those guest cards—guest and account decks are never silently merged.
-- **Sign-out, revocation, or account switch:** In-flight AI Tutor streams and transcription jobs are cancelled immediately and authenticated in-memory card caches are cleared.
+- **Explicit local-to-Nimi PC sync:** Local cards and Nimi PC account decks are never silently merged, and no sign-in nag modals interrupt playback; use **Save to Nimi PC**, **Load from Nimi PC**, or **Import Local Cards** in the Deck tab whenever you choose.
+- **Transient disconnects vs. sign-out / revocation:** Transient connection blips only cancel in-flight AI streams and never wipe active video/subtitle playback, local mined cards, or loaded deck state. Explicit sign-out, revocation, or account switch immediately cancels in-flight AI Tutor / transcription jobs and clears only the authenticated in-memory Nimi PC card cache.
 
 ## Known limitations
 

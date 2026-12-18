@@ -1,17 +1,19 @@
 import React, { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
+import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-    NIMI_CONNECTION_REQUIRED_REASON_CODE,
-    type NimiAppScope,
-    type NimiRequireRuntimeResult,
-    type NimiShellElement,
+import { isNimiSlotReady, NIMI_CONNECTION_REQUIRED_REASON_CODE } from '@nimiplatform/app-shell';
+import type {
+    NimiAppScope,
+    NimiRequireRuntimeResult,
+    NimiShellElement,
+    NimiShellSlotState,
 } from '@nimiplatform/app-shell';
+import { isNimiStorageNotFoundError } from '@nimiplatform/sdk/app';
 import {
     clearGuestCards,
     exportCardsToAnkiTsv,
     GUEST_CARDS_LOCAL_KEY,
-    isNotFoundError,
     MINED_CARDS_STORAGE_PATH,
     normalizeNimiJsonPayload,
     readGuestCards,
@@ -19,32 +21,40 @@ import {
     uploadCardMediaAssets,
     writeGuestCards,
     writeRuntimeMinedCards,
-    type MinedStudyCard,
-} from './cards-storage';
+} from '@project/client/src/nimi/cards-storage';
+import type { MinedStudyCard } from '@project/client/src/nimi/cards-storage';
+import NimiLabDrawer from '@project/client/src/nimi/NimiLabDrawer';
 import {
+    isNimiAppSlotReady,
+    isTransientScopeLoss,
     setGetShellOverride,
     setRequireRuntimeOverride,
     subscribePassiveNimiSession,
-} from './session';
-import { extractStudyCardDraft, runSubtitleTutor } from './tutor';
+} from '@project/client/src/nimi/session';
+import { extractStudyCardDraft, runSubtitleTutor } from '@project/client/src/nimi/tutor';
 import {
     cuesToSrt,
     cuesToVtt,
     resolveSupportedTranscribeMime,
     transcribeLocalMediaToSubtitles,
     transcriptToCues,
-} from './transcribe';
-import { useNimiStudyDeck } from './use-nimi-study-deck';
+} from '@project/client/src/nimi/transcribe';
+import { useNimiStudyDeck } from '@project/client/src/nimi/use-nimi-study-deck';
 
 const reactActEnv = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 
-function createMockShell(initialScope: NimiAppScope | null = null): NimiShellElement & {
-    _setScope: (next: NimiAppScope | null) => void;
+function createMockShell(
+    initialScope: NimiAppScope | null = null,
+    initialSlots: Partial<Record<'tutor' | 'transcribe', NimiShellSlotState | null>> = {}
+): NimiShellElement & {
+    _setScope: (next: NimiAppScope | null, options?: { retainedViewKey?: string | null }) => void;
+    _setSlot: (slotId: 'tutor' | 'transcribe', state: NimiShellSlotState | null) => void;
     _dispatch: (type: string, detail?: unknown) => void;
     openCenter: ReturnType<typeof vi.fn>;
 } {
     const target = new EventTarget();
     let currentScope = initialScope;
+    const slots = new Map<string, NimiShellSlotState | null>(Object.entries(initialSlots));
     const openCenter = vi.fn();
 
     const shell = {
@@ -58,18 +68,30 @@ function createMockShell(initialScope: NimiAppScope | null = null): NimiShellEle
             busy: 'none',
             issue: null,
             pendingRevocation: false,
-            webView: null,
+            webView: (currentScope ? { viewKey: currentScope.viewKey, scope: currentScope } : null) as {
+                viewKey: string;
+                scope: NimiAppScope | null;
+            } | null,
+        },
+        getSlotState(slotId: string) {
+            return slots.get(slotId) ?? null;
         },
         openCenter,
         addEventListener: target.addEventListener.bind(target),
         removeEventListener: target.removeEventListener.bind(target),
         dispatchEvent: target.dispatchEvent.bind(target),
-        _setScope(next: NimiAppScope | null) {
+        _setScope(next: NimiAppScope | null, options?: { retainedViewKey?: string | null }) {
             currentScope = next;
+            const retainedViewKey = options?.retainedViewKey ?? (next ? next.viewKey : null);
             this.snapshot = {
                 ...this.snapshot,
+                identity: { status: next || retainedViewKey ? 'signed-in' : 'signed-out' },
                 runtime: next ? { status: 'connected', displayName: 'Test Nimi PC' } : { status: 'disconnected' },
+                webView: retainedViewKey ? { viewKey: retainedViewKey, scope: next } : null,
             };
+        },
+        _setSlot(slotId: 'tutor' | 'transcribe', state: NimiShellSlotState | null) {
+            slots.set(slotId, state);
         },
         _dispatch(type: string, detail?: unknown) {
             target.dispatchEvent(new CustomEvent(type, { detail }));
@@ -77,7 +99,8 @@ function createMockShell(initialScope: NimiAppScope | null = null): NimiShellEle
     };
 
     return shell as unknown as NimiShellElement & {
-        _setScope: (next: NimiAppScope | null) => void;
+        _setScope: (next: NimiAppScope | null, options?: { retainedViewKey?: string | null }) => void;
+        _setSlot: (slotId: 'tutor' | 'transcribe', state: NimiShellSlotState | null) => void;
         _dispatch: (type: string, detail?: unknown) => void;
         openCenter: ReturnType<typeof vi.fn>;
     };
@@ -121,52 +144,212 @@ describe('Nimi adaptation for asbplayer', () => {
         vi.restoreAllMocks();
     });
 
-    it('stays passive on guest-preview startup without calling requireNimiRuntime or opening Nimi Center', () => {
+    it('stays passive on startup without calling requireNimiRuntime or opening Nimi Center and reads slots via isNimiSlotReady', () => {
         const mockRequire = vi.fn();
         setRequireRuntimeOverride(mockRequire);
-        const shell = createMockShell(null);
+        const readySlot: NimiShellSlotState = {
+            slotId: 'tutor',
+            capabilityContract: 'text.generate',
+            label: 'AI Subtitle Tutor',
+            modelName: 'qwen2.5-7b',
+            source: 'local',
+            posture: 'local-configured',
+            ready: true,
+        };
+        const unsetSlot: NimiShellSlotState = {
+            slotId: 'transcribe',
+            capabilityContract: 'audio.transcribe',
+            label: 'AI Subtitle Transcriber',
+            modelName: '',
+            source: 'unset',
+            posture: 'unset',
+            ready: false,
+        };
+        const shell = createMockShell(null, { tutor: readySlot, transcribe: unsetSlot });
         setGetShellOverride(() => shell);
 
-        const snapshots: Array<{ connected: boolean; shellReady: boolean }> = [];
+        expect(isNimiSlotReady(readySlot)).toBe(true);
+        expect(isNimiSlotReady(unsetSlot)).toBe(false);
+        expect(isNimiAppSlotReady('tutor', shell)).toBe(true);
+        expect(isNimiAppSlotReady('transcribe', shell)).toBe(false);
+
+        const snapshots: Array<{ connected: boolean; shellReady: boolean; tutorReady: boolean; transcribeReady: boolean }> = [];
         const unsubscribe = subscribePassiveNimiSession((snap) => {
-            snapshots.push({ connected: snap.connected, shellReady: snap.shellReady });
+            snapshots.push({
+                connected: snap.connected,
+                shellReady: snap.shellReady,
+                tutorReady: snap.slots.tutor,
+                transcribeReady: snap.slots.transcribe,
+            });
         });
 
         expect(snapshots.length).toBeGreaterThanOrEqual(1);
-        expect(snapshots[snapshots.length - 1]).toEqual({ connected: false, shellReady: true });
+        expect(snapshots[snapshots.length - 1]).toEqual({
+            connected: false,
+            shellReady: true,
+            tutorReady: true,
+            transcribeReady: false,
+        });
         expect(mockRequire).not.toHaveBeenCalled();
         expect(shell.openCenter).not.toHaveBeenCalled();
 
         unsubscribe();
     });
 
-    it('handles requireNimiRuntime connection-required result cleanly in AI Tutor', async () => {
+    it('returns quietly on requireNimiRuntime connection-required in Tutor, Transcribe, and Deck with zero redundant alerts or intrusive chrome', async () => {
         const mockRequire = vi.fn(
-            async (): Promise<NimiRequireRuntimeResult> => ({
+            async (options?: { slotId?: string }): Promise<NimiRequireRuntimeResult> => ({
                 ok: false,
                 reason: 'disconnected',
                 reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
                 prompted: true,
-                slotId: 'tutor',
+                ...(options?.slotId ? { slotId: options.slotId } : {}),
             })
         );
         setRequireRuntimeOverride(mockRequire);
 
-        const result = await runSubtitleTutor({
+        const tutorResult = await runSubtitleTutor({
             sentence: 'おはようございます',
             explanationLanguage: 'en',
         });
-
         expect(mockRequire).toHaveBeenCalledWith({
             feature: 'AI Subtitle Tutor',
             action: 'ai',
             slotId: 'tutor',
         });
-        expect(result).toEqual({
+        expect(tutorResult).toEqual({
             status: 'connection-required',
             reason: 'disconnected',
             prompted: true,
         });
+
+        const fakeWav = new File([new Uint8Array([82, 73, 70, 70])], 'sample.wav', { type: 'audio/wav' });
+        const txResult = await transcribeLocalMediaToSubtitles({ file: fakeWav });
+        expect(txResult).toEqual({
+            status: 'connection-required',
+            reason: 'disconnected',
+            prompted: true,
+        });
+
+        // Verify NimiLabDrawer renders zero Guest Preview / status banners, zero guest-import-prompt,
+        // keeps static "Save to Deck" button copy, and shows zero redundant alerts on connection-required.
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root: Root = createRoot(container);
+
+        const emptyDeckState = {
+            session: {
+                shellReady: true,
+                connected: false,
+                retained: false,
+                viewKey: null,
+                scope: null,
+                revoked: false,
+                pcDisplayName: null,
+                slots: { tutor: false, transcribe: false },
+            },
+            storageMode: 'local' as const,
+            cards: [],
+            localCardsCount: 0,
+            syncStatus: 'local' as const,
+            lastSyncedAt: null,
+            syncError: null,
+            busy: false,
+        };
+
+        await act(async () => {
+            root.render(
+                <NimiLabDrawer
+                    open
+                    asDialog
+                    drawerWidth={400}
+                    activeTab="tutor"
+                    onTabChange={vi.fn()}
+                    onClose={vi.fn()}
+                    uiLanguage="en"
+                    subtitles={[]}
+                    sourceName="demo.srt"
+                    tutorTarget={{
+                        subtitle: {
+                            text: 'おはようございます',
+                            start: 1000,
+                            end: 2000,
+                            originalStart: 1000,
+                            originalEnd: 2000,
+                            track: 0,
+                        },
+                        surroundingSubtitles: [],
+                        sourceName: 'demo.srt',
+                    }}
+                    copyHistoryItems={[]}
+                    deckState={emptyDeckState}
+                    onSaveCard={vi.fn(async () => ({ ok: true, storageMode: 'local' as const }))}
+                    onDeleteCard={vi.fn(async () => true)}
+                    onImportLocalCards={vi.fn(async () => ({ ok: false, importedCount: 0, connectionRequired: true }))}
+                    onImportCopyHistory={vi.fn(async () => ({ importedCount: 0, ok: true }))}
+                    onSaveDeckToNimiPc={vi.fn(async () => ({ ok: false, savedCount: 0, connectionRequired: true }))}
+                    onLoadDeckFromNimiPc={vi.fn(async () => ({ ok: false, connectionRequired: true }))}
+                    onLoadGeneratedSubtitles={vi.fn()}
+                    abortSignalVersion={0}
+                />
+            );
+        });
+
+        expect(document.body.textContent).toContain('Save to Deck');
+        expect(document.body.textContent).not.toContain('Save to Guest Draft');
+        expect(document.body.textContent).not.toContain('Guest Draft (Local Only)');
+        expect(document.body.textContent).not.toContain('Not synced to Nimi PC');
+        expect(document.body.querySelector('[data-testid="guest-import-prompt"]')).toBeNull();
+
+        // Click "Explain & Draft Card" while disconnected -> connection-required must produce zero MUI Alert.
+        const explainButton = Array.from(document.body.querySelectorAll('button')).find((btn) =>
+            btn.textContent?.includes('Explain & Draft Card')
+        );
+        expect(explainButton).toBeTruthy();
+        await act(async () => {
+            explainButton!.click();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(document.body.querySelector('[role="alert"]')).toBeNull();
+
+        // Switch to Deck tab and verify zero status banner / guest import prompt
+        await act(async () => {
+            root.render(
+                <NimiLabDrawer
+                    open
+                    asDialog
+                    drawerWidth={400}
+                    activeTab="deck"
+                    onTabChange={vi.fn()}
+                    onClose={vi.fn()}
+                    uiLanguage="en"
+                    subtitles={[]}
+                    sourceName="demo.srt"
+                    copyHistoryItems={[]}
+                    deckState={emptyDeckState}
+                    onSaveCard={vi.fn(async () => ({ ok: true, storageMode: 'local' as const }))}
+                    onDeleteCard={vi.fn(async () => true)}
+                    onImportLocalCards={vi.fn(async () => ({ ok: false, importedCount: 0, connectionRequired: true }))}
+                    onImportCopyHistory={vi.fn(async () => ({ importedCount: 0, ok: true }))}
+                    onSaveDeckToNimiPc={vi.fn(async () => ({ ok: false, savedCount: 0, connectionRequired: true }))}
+                    onLoadDeckFromNimiPc={vi.fn(async () => ({ ok: false, connectionRequired: true }))}
+                    onLoadGeneratedSubtitles={vi.fn()}
+                    abortSignalVersion={0}
+                />
+            );
+        });
+
+        expect(document.body.textContent).toContain('Save to Nimi PC');
+        expect(document.body.textContent).toContain('Load from Nimi PC');
+        expect(document.body.textContent).not.toContain('Guest Draft (Local Only)');
+        expect(document.body.textContent).not.toContain('Not synced to Nimi PC');
+        expect(document.body.querySelector('[data-testid="guest-import-prompt"]')).toBeNull();
+
+        await act(async () => {
+            root.unmount();
+        });
+        container.remove();
     });
 
     it('streams AI Tutor deltas, parses structured card draft, and supports AbortSignal cancellation', async () => {
@@ -366,21 +549,31 @@ describe('Nimi adaptation for asbplayer', () => {
         expect(cuesToVtt(fallbackCues)).toContain('WEBVTT');
     });
 
-    it('handles BridgeError hyphenated not-found and strict JSON normalization in Nimi PC storage', async () => {
+    it('uses official isNimiStorageNotFoundError and strict JSON normalization in Nimi PC storage', async () => {
         const liveBridgeNotFound = {
             name: 'BridgeError',
             code: 'not-found',
             message: 'not-found',
         };
-        expect(isNotFoundError(liveBridgeNotFound)).toBe(true);
-        expect(isNotFoundError({ status: 404 })).toBe(true);
-        expect(isNotFoundError(new Error('permission denied'))).toBe(false);
+        expect(isNimiStorageNotFoundError(liveBridgeNotFound)).toBe(true);
+        expect(isNimiStorageNotFoundError({ reasonCode: 'APP_STORAGE_ENTRY_NOT_FOUND' })).toBe(true);
+        expect(isNimiStorageNotFoundError({ grpcCode: 5 })).toBe(true);
+        expect(isNimiStorageNotFoundError(new Error('permission denied'))).toBe(false);
 
         const readJson = vi.fn(async () => {
             throw liveBridgeNotFound;
         });
         const loaded = await readRuntimeMinedCards({ readJson });
         expect(loaded).toEqual({ found: false, cards: [], sizeBytes: 0 });
+
+        const readJsonRemote = vi.fn(async () => {
+            throw { reasonCode: 'APP_STORAGE_ENTRY_NOT_FOUND' };
+        });
+        expect(await readRuntimeMinedCards({ readJson: readJsonRemote })).toEqual({
+            found: false,
+            cards: [],
+            sizeBytes: 0,
+        });
 
         type StorageJsonInput = Parameters<NimiAppScope['client']['storage']['writeJson']>[1];
         const writeJson = vi.fn(async (_path: string, value: StorageJsonInput) => ({
@@ -422,20 +615,26 @@ describe('Nimi adaptation for asbplayer', () => {
         expect(tsv).toContain('それって本当ですか？');
     });
 
-    it('enforces guest isolation, one-time guest import prompt, and revocation cache cleanup', async () => {
-        const guestCard = createSampleCard({ id: 'guest-only-1', sentence: 'Guest draft line' });
-        writeGuestCards([guestCard]);
+    it('preserves local mined cards and retained Nimi PC deck on transient nimi:scope-change and clears only private cache on explicit sign-out / revocation', async () => {
+        expect(isTransientScopeLoss({ scope: null, retained: true, reason: 'transient-disconnect' })).toBe(true);
+        expect(isTransientScopeLoss({ scope: null })).toBe(true);
+        expect(isTransientScopeLoss({ scope: null, retained: false, reason: 'signed-out' })).toBe(false);
+        expect(isTransientScopeLoss({ scope: null, retained: false, reason: 'revoked' })).toBe(false);
+        expect(isTransientScopeLoss({ scope: null, retained: false, reason: 'manual-disconnect' })).toBe(false);
+
+        const localCard = createSampleCard({ id: 'local-only-1', sentence: 'Local mined sentence' });
+        writeGuestCards([localCard]);
         expect(readGuestCards().length).toBe(1);
-        expect(window.localStorage.getItem(GUEST_CARDS_LOCAL_KEY)).toContain('Guest draft line');
+        expect(window.localStorage.getItem(GUEST_CARDS_LOCAL_KEY)).toContain('Local mined sentence');
 
         const shell = createMockShell(null);
         setGetShellOverride(() => shell);
 
         let latestHook: ReturnType<typeof useNimiStudyDeck> | null = null;
-        const onScopeCleared = vi.fn();
+        const onCancelInFlight = vi.fn();
 
         function Harness() {
-            latestHook = useNimiStudyDeck({ onScopeCleared });
+            latestHook = useNimiStudyDeck({ onCancelInFlight });
             return null;
         }
 
@@ -447,13 +646,18 @@ describe('Nimi adaptation for asbplayer', () => {
             root.render(<Harness />);
         });
 
-        // Cold guest start shows guest card in guest mode
-        expect(latestHook!.state.storageMode).toBe('guest');
-        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['guest-only-1']);
-        expect(latestHook!.state.pendingGuestImportCount).toBe(0);
+        // Cold start shows local mined card with zero login wall
+        expect(latestHook!.state.storageMode).toBe('local');
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['local-only-1']);
 
-        // Connect to Nimi PC where remote deck does not exist yet (BridgeError 'not-found')
-        let remoteDoc: unknown = null;
+        // Connect to Nimi PC containing an existing remote card
+        const remoteCard = createSampleCard({ id: 'remote-pc-1', sentence: 'Synced on Nimi PC' });
+        let remoteDoc: unknown = {
+            format: 'asbplayer.mined-cards/v1',
+            version: 1,
+            updatedAt: '2026-01-02T00:00:00.000Z',
+            cards: [remoteCard],
+        };
         const scopeController = new AbortController();
         const connectedScope = {
             viewKey: 'acct-alpha',
@@ -480,35 +684,91 @@ describe('Nimi adaptation for asbplayer', () => {
 
         await act(async () => {
             shell._setScope(connectedScope);
-            shell._dispatch('nimi:scope-change', { scope: connectedScope, viewKey: 'acct-alpha' });
+            shell._dispatch('nimi:scope-change', {
+                scope: connectedScope,
+                viewKey: 'acct-alpha',
+                retained: true,
+                reason: 'connected',
+            });
             await Promise.resolve();
             await Promise.resolve();
         });
 
-        // Account deck MUST stay isolated (NOT silently merged) and prompt once for guest import
+        // Account deck stays isolated from local cards (never silently merged)
         expect(latestHook!.state.storageMode).toBe('nimi-pc');
-        expect(latestHook!.state.cards).toEqual([]);
-        expect(latestHook!.state.pendingGuestImportCount).toBe(1);
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['remote-pc-1']);
+        expect(latestHook!.state.localCardsCount).toBe(1);
+        expect(readGuestCards().map((c) => c.id)).toEqual(['local-only-1']);
 
-        // Explicitly import guest cards -> confirmed write + guest storage cleared
+        // Transient disconnect MUST cancel in-flight AI streams ONLY and NEVER wipe loaded deck or local mined cards!
         await act(async () => {
-            const imported = await latestHook!.importGuestCards();
-            expect(imported).toBe(true);
+            shell._setScope(null, { retainedViewKey: 'acct-alpha' });
+            scopeController.abort();
+            shell._dispatch('nimi:disconnected', { manual: false, retained: true });
+            shell._dispatch('nimi:scope-change', {
+                scope: null,
+                viewKey: 'acct-alpha',
+                retained: true,
+                reason: 'transient-disconnect',
+            });
+            await Promise.resolve();
         });
-        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['guest-only-1']);
-        expect(latestHook!.state.pendingGuestImportCount).toBe(0);
+
+        expect(onCancelInFlight).toHaveBeenCalled();
+        expect(latestHook!.state.storageMode).toBe('nimi-pc');
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['remote-pc-1']);
+        expect(readGuestCards().map((c) => c.id)).toEqual(['local-only-1']);
+
+        // Explicit sign-out MUST clear private in-memory Nimi PC account cache while preserving local mined cards!
+        await act(async () => {
+            shell._setScope(null, { retainedViewKey: null });
+            shell._dispatch('nimi:scope-change', {
+                scope: null,
+                viewKey: null,
+                retained: false,
+                reason: 'signed-out',
+            });
+            await Promise.resolve();
+        });
+
+        expect(latestHook!.state.storageMode).toBe('local');
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['local-only-1']);
+        expect(readGuestCards().map((c) => c.id)).toEqual(['local-only-1']);
+
+        // Explicit saveDeckToNimiPc gates via requireNimiRuntime and returns quietly on connection-required
+        setRequireRuntimeOverride(async () => ({
+            ok: false,
+            reason: 'signed-out',
+            reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+            prompted: true,
+        }));
+        await act(async () => {
+            const blocked = await latestHook!.saveDeckToNimiPc();
+            expect(blocked).toEqual({ ok: false, savedCount: 0, connectionRequired: true });
+        });
+        expect(latestHook!.state.syncError).toBeNull();
+
+        // Explicit saveDeckToNimiPc when connected merges local cards into Nimi PC deck and clears local store on confirm
+        const freshScope = {
+            ...connectedScope,
+            signal: new AbortController().signal,
+        } as unknown as NimiAppScope;
+        setRequireRuntimeOverride(async () => ({ ok: true, scope: freshScope }));
+
+        await act(async () => {
+            const saved = await latestHook!.saveDeckToNimiPc();
+            expect(saved).toEqual({ ok: true, savedCount: 2, connectionRequired: false });
+        });
+        expect(latestHook!.state.cards.map((c) => c.id).sort()).toEqual(['local-only-1', 'remote-pc-1']);
         expect(readGuestCards()).toEqual([]);
 
-        // Revocation / sign-out MUST clear authenticated in-memory cache immediately and fire abort callback
+        // Revocation clears authenticated in-memory cache immediately
         await act(async () => {
-            shell._setScope(null);
-            scopeController.abort();
+            shell._setScope(null, { retainedViewKey: null });
             shell._dispatch('nimi:revoked', { reasonCode: 'AUTH_REVOKED' });
             await Promise.resolve();
         });
-
-        expect(onScopeCleared).toHaveBeenCalled();
-        expect(latestHook!.state.storageMode).toBe('guest');
+        expect(latestHook!.state.storageMode).toBe('local');
         expect(latestHook!.state.cards).toEqual([]);
 
         clearGuestCards();

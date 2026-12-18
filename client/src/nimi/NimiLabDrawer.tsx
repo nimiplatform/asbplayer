@@ -18,8 +18,8 @@ import Typography from '@mui/material/Typography';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import BookmarkAddIcon from '@mui/icons-material/BookmarkAdd';
 import CancelIcon from '@mui/icons-material/Cancel';
-import CloudDoneIcon from '@mui/icons-material/CloudDone';
-import CloudOffIcon from '@mui/icons-material/CloudOff';
+import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
+import CloudUploadIcon from '@mui/icons-material/CloudUpload';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import DownloadIcon from '@mui/icons-material/Download';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
@@ -27,7 +27,6 @@ import GraphicEqIcon from '@mui/icons-material/GraphicEq';
 import LibraryBooksIcon from '@mui/icons-material/LibraryBooks';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
-import RefreshIcon from '@mui/icons-material/Refresh';
 import SendIcon from '@mui/icons-material/Send';
 import UploadFileIcon from '@mui/icons-material/UploadFile';
 import Drawer from '@project/common/ui/components/Drawer';
@@ -35,23 +34,13 @@ import PanelDialog from '@project/common/ui/components/PanelDialog';
 import type { CardModel, CopyHistoryItem, DisplaySubtitleModel, SubtitleModel } from '@project/common';
 import { download, humanReadableTime } from '@project/common/util';
 import { v4 as uuidv4 } from 'uuid';
-import {
-    exportCardsToAnkiTsv,
-    MINED_CARDS_STORAGE_PATH,
-    type MinedStudyCard,
-} from './cards-storage';
-import {
-    runSubtitleTutor,
-    type ParsedStudyCardDraft,
-    type TutorExplanationLanguage,
-} from './tutor';
-import {
-    resolveSupportedTranscribeMime,
-    transcribeLocalMediaToSubtitles,
-    type TranscribeProgress,
-    type TimedSubtitleCue,
-} from './transcribe';
-import type { NimiStudyDeckState } from './use-nimi-study-deck';
+import { exportCardsToAnkiTsv } from '@project/client/src/nimi/cards-storage';
+import type { MinedStudyCard } from '@project/client/src/nimi/cards-storage';
+import { runSubtitleTutor } from '@project/client/src/nimi/tutor';
+import type { ParsedStudyCardDraft, TutorExplanationLanguage } from '@project/client/src/nimi/tutor';
+import { resolveSupportedTranscribeMime, transcribeLocalMediaToSubtitles } from '@project/client/src/nimi/transcribe';
+import type { TranscribeProgress, TimedSubtitleCue } from '@project/client/src/nimi/transcribe';
+import type { NimiStudyDeckState } from '@project/client/src/nimi/use-nimi-study-deck';
 
 export type NimiLabTab = 'tutor' | 'transcribe' | 'deck';
 
@@ -75,13 +64,26 @@ export interface NimiLabDrawerProps {
     readonly tutorTarget?: ActiveTutorTarget;
     readonly copyHistoryItems: readonly CopyHistoryItem[];
     readonly deckState: NimiStudyDeckState;
-    readonly onSaveCard: (card: MinedStudyCard) => Promise<{ readonly ok: boolean; readonly storageMode: 'guest' | 'nimi-pc' }>;
+    readonly onSaveCard: (card: MinedStudyCard) => Promise<{
+        readonly ok: boolean;
+        readonly storageMode: 'local' | 'nimi-pc';
+        readonly connectionRequired?: boolean;
+    }>;
     readonly onDeleteCard: (cardId: string) => Promise<boolean>;
-    readonly onImportGuestCards: () => Promise<boolean>;
-    readonly onDiscardGuestCards: () => void;
-    readonly onImportCopyHistory: (items: readonly CopyHistoryItem[]) => Promise<{ readonly importedCount: number; readonly ok: boolean }>;
-    readonly onConnectForStorage: () => Promise<{ readonly connected: boolean; readonly prompted: boolean }>;
-    readonly onRefreshDeck: () => Promise<void>;
+    readonly onImportLocalCards: () => Promise<{
+        readonly ok: boolean;
+        readonly importedCount: number;
+        readonly connectionRequired: boolean;
+    }>;
+    readonly onImportCopyHistory: (
+        items: readonly CopyHistoryItem[]
+    ) => Promise<{ readonly importedCount: number; readonly ok: boolean; readonly connectionRequired?: boolean }>;
+    readonly onSaveDeckToNimiPc: () => Promise<{
+        readonly ok: boolean;
+        readonly savedCount: number;
+        readonly connectionRequired: boolean;
+    }>;
+    readonly onLoadDeckFromNimiPc: () => Promise<{ readonly ok: boolean; readonly connectionRequired: boolean }>;
     readonly onLoadGeneratedSubtitles: (srtFile: File, mediaFile?: File) => void;
     readonly onJumpToSubtitle?: (subtitle: SubtitleModel, sourceName: string) => void;
     readonly onOpenInAnkiDialog?: (card: CardModel) => void;
@@ -121,11 +123,10 @@ export default function NimiLabDrawer({
     deckState,
     onSaveCard,
     onDeleteCard,
-    onImportGuestCards,
-    onDiscardGuestCards,
+    onImportLocalCards,
     onImportCopyHistory,
-    onConnectForStorage,
-    onRefreshDeck,
+    onSaveDeckToNimiPc,
+    onLoadDeckFromNimiPc,
     onLoadGeneratedSubtitles,
     onJumpToSubtitle,
     onOpenInAnkiDialog,
@@ -274,6 +275,7 @@ export default function NimiLabDrawer({
             setTutorStreaming(true);
             setTutorError(null);
             setTutorInfo(null);
+            const previousOutput = tutorOutput;
             if (!followUp) {
                 setTutorOutput('');
                 setTutorCardDraft(null);
@@ -281,7 +283,7 @@ export default function NimiLabDrawer({
                 setTutorOutput((prev) => `${prev}\n\n---\n**Q:** ${followUp}\n\n`);
             }
 
-            const baseOutput = followUp ? `${tutorOutput}\n\n---\n**Q:** ${followUp}\n\n` : '';
+            const baseOutput = followUp ? `${previousOutput}\n\n---\n**Q:** ${followUp}\n\n` : '';
             const result = await runSubtitleTutor(
                 {
                     sentence: trimmed,
@@ -292,7 +294,7 @@ export default function NimiLabDrawer({
                     displayTime: targetDisplayTime || undefined,
                     explanationLanguage: explanationLang,
                     followUpQuestion: followUp,
-                    previousExplanation: followUp ? tutorOutput : undefined,
+                    previousExplanation: followUp ? previousOutput : undefined,
                 },
                 {
                     signal: controller.signal,
@@ -308,12 +310,10 @@ export default function NimiLabDrawer({
             setTutorStreaming(false);
 
             if (result.status === 'connection-required') {
-                // `<nimi-shell>` already slid out contextual Nimi Center guidance; cancel quietly without error toast.
-                setTutorInfo(
-                    isZhUi
-                        ? '请在 Nimi Center 中连接 Nimi PC 并配置 tutor 模型后重试。'
-                        : 'Connect your Nimi PC and configure the "tutor" model in Nimi Center to run AI Tutor.'
-                );
+                // `<nimi-shell>` already slid out contextual Nimi Center guidance; return silently with zero redundant alert.
+                if (followUp) {
+                    setTutorOutput(previousOutput);
+                }
                 return;
             }
 
@@ -376,16 +376,11 @@ export default function NimiLabDrawer({
             updatedAt: now,
         };
         const result = await onSaveCard(card);
+        if (result.connectionRequired) {
+            return;
+        }
         if (result.ok) {
-            setTutorInfo(
-                result.storageMode === 'nimi-pc'
-                    ? isZhUi
-                        ? '已保存至 Nimi PC 生词卡组。'
-                        : 'Saved card to your Nimi PC study deck.'
-                    : isZhUi
-                      ? '已保存至本地访客草稿（连接 Nimi PC 后可同步）。'
-                      : 'Saved to Guest local draft (connect Nimi PC to sync).'
-            );
+            setTutorInfo(isZhUi ? '已保存到学习卡组。' : 'Saved to Study Deck.');
         }
     }, [
         sentenceText,
@@ -484,11 +479,6 @@ export default function NimiLabDrawer({
 
         if (result.status === 'connection-required') {
             setTranscribeProgress(null);
-            setTranscribeNotice(
-                isZhUi
-                    ? '请在 Nimi Center 中连接 Nimi PC 并为 transcribe 槽位配置语音转写模型。'
-                    : 'Connect Nimi PC and select a speech-to-text model for the "transcribe" slot in Nimi Center.'
-            );
             return;
         }
 
@@ -567,6 +557,12 @@ export default function NimiLabDrawer({
 
     const handleImportHistoryClick = useCallback(async () => {
         const result = await onImportCopyHistory(copyHistoryItems);
+        if (result.connectionRequired) {
+            return;
+        }
+        if (!result.ok) {
+            return;
+        }
         setDeckNotice(
             result.importedCount > 0
                 ? isZhUi
@@ -577,6 +573,42 @@ export default function NimiLabDrawer({
                   : 'All Mining History items are already in your study deck.'
         );
     }, [onImportCopyHistory, copyHistoryItems, isZhUi]);
+
+    const handleSaveDeckToNimiPc = useCallback(async () => {
+        const result = await onSaveDeckToNimiPc();
+        if (result.connectionRequired || !result.ok) {
+            return;
+        }
+        setDeckNotice(
+            isZhUi
+                ? `已将 ${result.savedCount} 张卡片保存至 Nimi PC。`
+                : `Saved ${result.savedCount} cards to Nimi PC.`
+        );
+    }, [onSaveDeckToNimiPc, isZhUi]);
+
+    const handleLoadDeckFromNimiPc = useCallback(async () => {
+        const result = await onLoadDeckFromNimiPc();
+        if (result.connectionRequired || !result.ok) {
+            return;
+        }
+        setDeckNotice(isZhUi ? '已从 Nimi PC 加载卡组。' : 'Loaded study deck from Nimi PC.');
+    }, [onLoadDeckFromNimiPc, isZhUi]);
+
+    const handleImportLocalCards = useCallback(async () => {
+        const result = await onImportLocalCards();
+        if (result.connectionRequired || !result.ok) {
+            return;
+        }
+        setDeckNotice(
+            result.importedCount > 0
+                ? isZhUi
+                    ? `已将 ${result.importedCount} 张本地卡片导入到 Nimi PC 卡组。`
+                    : `Imported ${result.importedCount} local cards into your Nimi PC deck.`
+                : isZhUi
+                  ? '没有可导入的本地卡片。'
+                  : 'No local cards to import.'
+        );
+    }, [onImportLocalCards, isZhUi]);
 
     const label = isZhUi ? 'Nimi AI 精听工坊' : 'Nimi AI Lab';
 
@@ -800,13 +832,7 @@ export default function NimiLabDrawer({
                                         disabled={deckState.busy}
                                         fullWidth
                                     >
-                                        {deckState.storageMode === 'nimi-pc'
-                                            ? isZhUi
-                                                ? '保存到 Nimi PC 卡组'
-                                                : 'Save to Nimi PC Deck'
-                                            : isZhUi
-                                              ? '保存到访客草稿'
-                                              : 'Save to Guest Draft'}
+                                        {isZhUi ? '保存到卡组' : 'Save to Deck'}
                                     </Button>
                                 </Stack>
                                 {onOpenInAnkiDialog && (
@@ -854,11 +880,6 @@ export default function NimiLabDrawer({
                     <Stack spacing={1.5}>
                         <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
                             <nimi-model-pill slot-id="transcribe" />
-                            <Chip
-                                size="small"
-                                variant="outlined"
-                                label={isZhUi ? '可选能力' : 'Optional'}
-                            />
                         </Box>
 
                         <Typography variant="body2" color="text.secondary">
@@ -1050,55 +1071,6 @@ export default function NimiLabDrawer({
 
                 {activeTab === 'deck' && (
                     <Stack spacing={1.5}>
-                        <Paper variant="outlined" sx={{ p: 1.5 }}>
-                            <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
-                                <Stack direction="row" spacing={1} alignItems="center">
-                                    {deckState.storageMode === 'nimi-pc' ? (
-                                        <CloudDoneIcon color="success" fontSize="small" />
-                                    ) : (
-                                        <CloudOffIcon color="action" fontSize="small" />
-                                    )}
-                                    <Box>
-                                        <Typography variant="subtitle2">
-                                            {deckState.storageMode === 'nimi-pc'
-                                                ? isZhUi
-                                                    ? 'Nimi PC 托管卡组'
-                                                    : 'Nimi PC Managed Deck'
-                                                : isZhUi
-                                                  ? '访客草稿模式（仅本地）'
-                                                  : 'Guest Draft (Local Only)'}
-                                        </Typography>
-                                        <Typography variant="caption" color="text.secondary" display="block">
-                                            {deckState.storageMode === 'nimi-pc'
-                                                ? `${MINED_CARDS_STORAGE_PATH}${deckState.syncStatus === 'unsynced' ? ' · UNSYNCED' : ''}`
-                                                : isZhUi
-                                                  ? '未同步至 Nimi PC；连接后可显式导入'
-                                                  : 'Not synced to Nimi PC; connect to sync'}
-                                        </Typography>
-                                    </Box>
-                                </Stack>
-                                {deckState.storageMode === 'nimi-pc' ? (
-                                    <Tooltip title={isZhUi ? '从 Nimi PC 刷新' : 'Refresh from Nimi PC'}>
-                                        <IconButton
-                                            size="small"
-                                            disabled={deckState.busy}
-                                            onClick={() => void onRefreshDeck()}
-                                        >
-                                            <RefreshIcon fontSize="small" />
-                                        </IconButton>
-                                    </Tooltip>
-                                ) : (
-                                    <Button
-                                        size="small"
-                                        variant="contained"
-                                        onClick={() => void onConnectForStorage()}
-                                    >
-                                        {isZhUi ? '连接 Nimi PC' : 'Connect Nimi PC'}
-                                    </Button>
-                                )}
-                            </Stack>
-                        </Paper>
-
                         {deckState.syncStatus === 'loading' || deckState.syncStatus === 'saving' ? (
                             <LinearProgress />
                         ) : null}
@@ -1110,38 +1082,37 @@ export default function NimiLabDrawer({
                             </Alert>
                         )}
 
-                        {deckState.storageMode === 'nimi-pc' && deckState.pendingGuestImportCount > 0 && (
-                            <Alert
-                                severity="info"
-                                data-testid="guest-import-prompt"
-                                action={
-                                    <Stack direction="row" spacing={0.5}>
-                                        <Button
-                                            size="small"
-                                            variant="contained"
-                                            disabled={deckState.busy}
-                                            onClick={() => void onImportGuestCards()}
-                                        >
-                                            {isZhUi ? '导入' : 'Import'}
-                                        </Button>
-                                        <Button
-                                            size="small"
-                                            color="inherit"
-                                            disabled={deckState.busy}
-                                            onClick={onDiscardGuestCards}
-                                        >
-                                            {isZhUi ? '丢弃' : 'Discard'}
-                                        </Button>
-                                    </Stack>
-                                }
+                        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                            <Button
+                                size="small"
+                                variant="outlined"
+                                startIcon={<CloudUploadIcon />}
+                                disabled={deckState.busy}
+                                onClick={() => void handleSaveDeckToNimiPc()}
                             >
-                                {isZhUi
-                                    ? `检测到 ${deckState.pendingGuestImportCount} 张未登录时的本地访客卡片。是否导入到当前 Nimi PC 卡组？`
-                                    : `Found ${deckState.pendingGuestImportCount} local guest cards created before connecting. Import them into your Nimi PC deck?`}
-                            </Alert>
-                        )}
-
-                        <Stack direction="row" spacing={1} flexWrap="wrap">
+                                {isZhUi ? '保存到 Nimi PC' : 'Save to Nimi PC'}
+                            </Button>
+                            <Button
+                                size="small"
+                                variant="outlined"
+                                startIcon={<CloudDownloadIcon />}
+                                disabled={deckState.busy}
+                                onClick={() => void handleLoadDeckFromNimiPc()}
+                            >
+                                {isZhUi ? '从 Nimi PC 加载' : 'Load from Nimi PC'}
+                            </Button>
+                            {deckState.storageMode === 'nimi-pc' && deckState.localCardsCount > 0 && (
+                                <Button
+                                    size="small"
+                                    variant="outlined"
+                                    disabled={deckState.busy}
+                                    onClick={() => void handleImportLocalCards()}
+                                >
+                                    {isZhUi
+                                        ? `导入本地卡片 (${deckState.localCardsCount})`
+                                        : `Import Local Cards (${deckState.localCardsCount})`}
+                                </Button>
+                            )}
                             {copyHistoryItems.length > 0 && (
                                 <Button
                                     size="small"
