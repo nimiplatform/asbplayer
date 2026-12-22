@@ -63,17 +63,8 @@ const EXPLICIT_SESSION_END_REASONS: ReadonlySet<string> = new Set([
     'session-changed',
 ]);
 
-const REVOCATION_ISSUE_REASON_CODES: ReadonlySet<string> = new Set([
-    'RUNTIME_CLIENT_SOURCE_PAUSED',
-    'RUNTIME_CLIENT_NOT_ADMITTED',
-    'SOURCE_NOT_ALLOWED',
-    'RUNTIME_CLIENT_CONTEXT_INVALID',
-    'PRIMARY_RUNTIME_BINDING_CHANGED',
-    'RUNTIME_CLIENT_SOURCE_CHANGED',
-]);
-
 function isSnapshotRevoked(snapshot: NimiShellElement['snapshot'] | null | undefined): boolean {
-    return Boolean(snapshot?.pendingRevocation) || REVOCATION_ISSUE_REASON_CODES.has(snapshot?.issue?.reasonCode ?? '');
+  return snapshot?.revoked === true;
 }
 
 let customRequireRuntime: RequireRuntimeFn | null = null;
@@ -105,7 +96,7 @@ export function isNimiAppSlotReady(slotId: NimiSlotId, shell: NimiShellElement |
 
 /**
  * Resolves the stable account/view identifier across both Hosted Web and Desktop carriers.
- * On Hosted Web, `snapshot.webView.viewKey` (and `nimi:scope-change`'s `detail.viewKey`) is the
+ * On Hosted Web, `snapshot.view.viewKey` (and `nimi:scope-change`'s `detail.viewKey`) is the
  * stable view key (`web-1-1`), whereas `scope.viewKey` changes per connection (`connection-1` -> `connection-2`).
  */
 export function resolveStableNimiViewKey(
@@ -115,7 +106,7 @@ export function resolveStableNimiViewKey(
 ): string | null {
     const explicit = explicitViewKey?.trim() || null;
     if (explicit) return explicit;
-    const webView = shell?.snapshot?.webView ?? null;
+    const webView = shell?.snapshot?.view ?? null;
     const webViewKey = webView?.viewKey?.trim() || null;
     if (webViewKey && (!scope || webView?.scope === scope)) {
         return webViewKey;
@@ -162,16 +153,15 @@ export function readPassiveNimiSessionSnapshot(shell: NimiShellElement | null): 
     const runtime = shell.snapshot?.runtime;
     const pcDisplayName =
         runtime && 'displayName' in runtime && typeof runtime.displayName === 'string' ? runtime.displayName : null;
-    const pendingRevocation = Boolean(shell.snapshot?.pendingRevocation);
     const snapshotRevoked = isSnapshotRevoked(shell.snapshot);
     const explicitSignedOut =
         !snapshotRevoked &&
         shell.snapshot?.identity?.status === 'signed-out' &&
         runtime?.status === 'disconnected' &&
         runtime.reason === 'signed-out';
-    const revoked = snapshotRevoked || pendingRevocation;
+    const revoked = snapshotRevoked;
     const activeScope = !revoked && !explicitSignedOut && scope && !scope.signal.aborted ? scope : null;
-    const webViewKey = !revoked && !explicitSignedOut ? shell.snapshot?.webView?.viewKey?.trim() || null : null;
+    const webViewKey = !revoked && !explicitSignedOut ? shell.snapshot?.view?.viewKey?.trim() || null : null;
     const stableViewKey = !revoked && !explicitSignedOut ? resolveStableNimiViewKey(shell, activeScope) : null;
 
     return {
@@ -227,8 +217,8 @@ export function subscribePassiveNimiSession(
         const activeScope = revoked ? null : rawScope;
         const connected = activeScope !== null;
         const matchingWebViewKey =
-            connected && shell?.snapshot?.webView?.scope === activeScope
-                ? shell?.snapshot?.webView?.viewKey?.trim() || null
+            connected && shell?.snapshot?.view?.scope === activeScope
+                ? shell?.snapshot?.view?.viewKey?.trim() || null
                 : null;
         const connectedViewKey = connected
             ? viewKeyOverride?.trim() ||
@@ -440,8 +430,8 @@ export function subscribePassiveNimiSession(
         const currentScope = boundShell?.scope ?? null;
         if (currentScope && !currentScope.signal.aborted) {
             const matchingWebViewKey =
-                boundShell?.snapshot?.webView?.scope === currentScope
-                    ? boundShell?.snapshot?.webView?.viewKey?.trim() || null
+                boundShell?.snapshot?.view?.scope === currentScope
+                    ? boundShell?.snapshot?.view?.viewKey?.trim() || null
                     : null;
             const nextViewKey =
                 matchingWebViewKey ||

@@ -47,7 +47,7 @@ const reactActEnv = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT
 
 type MockShellSetScopeOptions = {
     retainedViewKey?: string | null;
-    pendingRevocation?: boolean;
+    revoked?: boolean;
     runtimeReason?: 'manual-disconnect' | 'signed-out';
 };
 
@@ -71,6 +71,8 @@ function createMockShell(
             return currentScope;
         },
         snapshot: {
+            webView: null,
+            pendingRevocation: false,
             identity: { status: currentScope ? 'signed-in' : 'signed-out' },
             runtime: currentScope
                 ? { status: 'connected', displayName: 'Test Nimi PC' }
@@ -81,8 +83,8 @@ function createMockShell(
                   }),
             busy: 'none',
             issue: null,
-            pendingRevocation: false,
-            webView: (currentScope ? { viewKey: currentScope.viewKey, scope: currentScope } : null) as {
+            revoked: false,
+            view: (currentScope ? { viewKey: currentScope.viewKey, scope: currentScope } : null) as {
                 viewKey: string;
                 scope: NimiAppScope | null;
             } | null,
@@ -102,7 +104,7 @@ function createMockShell(
                 : next
                   ? next.viewKey
                   : null;
-            const pendingRevocation = options?.pendingRevocation ?? false;
+            const revoked = options?.revoked ?? false;
             this.snapshot = {
                 ...this.snapshot,
                 identity: { status: next || retainedViewKey ? 'signed-in' : 'signed-out' },
@@ -112,8 +114,8 @@ function createMockShell(
                           status: 'disconnected',
                           ...(options?.runtimeReason ? { reason: options.runtimeReason } : {}),
                       },
-                pendingRevocation,
-                webView: retainedViewKey ? { viewKey: retainedViewKey, scope: next } : null,
+                revoked,
+                view: retainedViewKey ? { viewKey: retainedViewKey, scope: next } : null,
             };
         },
         _setSlot(slotId: 'tutor' | 'transcribe', state: NimiShellSlotState | null) {
@@ -809,7 +811,7 @@ describe('Nimi adaptation for asbplayer', () => {
         expect(latestHook!.state.cards).toEqual([]);
         expect(latestHook!.state.session.revoked).toBe(true);
 
-        // Explicit signed-out clears revocation lock per app-shell 0.27 semantics
+        // Explicit signed-out clears revocation lock per App Shell 0.28 semantics
         await act(async () => {
             shell._setScope(null, { retainedViewKey: null });
             shell._dispatch('nimi:scope-change', {
@@ -1146,7 +1148,7 @@ describe('Nimi adaptation for asbplayer', () => {
         container.remove();
     });
 
-    it('keeps stable Hosted Web viewKey across per-connection scope rekeys, fails closed on cross-account switch, and handles pendingRevocation + state-change-only sign-out', async () => {
+    it('keeps stable Hosted Web viewKey across per-connection scope rekeys, fails closed on cross-account switch, and handles revoked + state-change-only sign-out', async () => {
         const makeHostedScope = (
             connectionViewKey: string,
             backingStore: { doc: unknown; writeJson: ReturnType<typeof vi.fn> }
@@ -1201,8 +1203,8 @@ describe('Nimi adaptation for asbplayer', () => {
         const shell = createMockShell(null);
         setGetShellOverride(() => shell);
 
-        // Verify resolveStableNimiViewKey prioritizes explicit > matching webView.viewKey > scope.viewKey,
-        // and NEVER attributes a stale/unmatched webView.viewKey to a different live scope.
+        // Verify resolveStableNimiViewKey prioritizes explicit > matching view.viewKey > scope.viewKey,
+        // and NEVER attributes a stale/unmatched view.viewKey to a different live scope.
         const conn1 = makeHostedScope('connection-1', aliceStore);
         const unrelatedConn = makeHostedScope('connection-other', bobStore);
         shell._setScope(conn1.scope, { retainedViewKey: 'web-1-1' });
@@ -1399,11 +1401,11 @@ describe('Nimi adaptation for asbplayer', () => {
         expect(latestHook!.state.session.viewKey).toBe('web-1-1');
         expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['web-alice-2', 'web-alice-1']);
 
-        // Same-tick nimi:state-change after nimi:revoked keeps revocation locked, even if signOut failed server-side (pendingRevocation: true)
+        // Same-tick nimi:state-change after nimi:revoked keeps revocation locked, even if signOut failed server-side (revoked: true)
         await act(async () => {
             shell._setScope(null, {
                 retainedViewKey: null,
-                pendingRevocation: true,
+                revoked: true,
                 runtimeReason: 'signed-out',
             });
             shell._dispatch('nimi:revoked', { reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED' });
@@ -1415,11 +1417,11 @@ describe('Nimi adaptation for asbplayer', () => {
         expect(latestHook!.state.storageMode).toBe('local');
         expect(latestHook!.state.cards).toEqual([]);
 
-        // Explicit signed-out delivered via nimi:state-change ONLY (once pendingRevocation clears to false) unlocks revocation
+        // Explicit signed-out delivered via nimi:state-change ONLY (once revoked clears to false) unlocks revocation
         await act(async () => {
             shell._setScope(null, {
                 retainedViewKey: null,
-                pendingRevocation: false,
+                revoked: false,
                 runtimeReason: 'signed-out',
             });
             shell._dispatch('nimi:state-change', { snapshot: shell.snapshot });

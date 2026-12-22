@@ -1,12 +1,12 @@
 {
   "name": "root",
-  "version": "1.25.0",
+  "version": "1.25.1",
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-or-later",
   "dependencies": {
-    "@nimiplatform/sdk": "^0.27.0",
-    "@nimiplatform/app-shell": "^0.27.0"
+    "@nimiplatform/sdk": "^0.27.1",
+    "@nimiplatform/app-shell": "^0.28.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",
@@ -22,7 +22,7 @@
     "typescript": "catalog:",
     "typescript-eslint": "^8.59.1",
     "vitest": "5.1.2",
-    "@nimiplatform/app-tools": "^0.18.0",
+    "@nimiplatform/app-tools": "^0.18.1",
     "@nimiplatform/nimi-coding": "^0.7.1"
   },
   "packageManager": "pnpm@10.34.9",
