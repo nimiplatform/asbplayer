@@ -27,6 +27,8 @@ import NimiLabDrawer from '@project/client/src/nimi/NimiLabDrawer';
 import {
     isNimiAppSlotReady,
     isTransientScopeLoss,
+    readPassiveNimiSessionSnapshot,
+    resolveStableNimiViewKey,
     setGetShellOverride,
     setRequireRuntimeOverride,
     subscribePassiveNimiSession,
@@ -43,11 +45,17 @@ import { useNimiStudyDeck } from '@project/client/src/nimi/use-nimi-study-deck';
 
 const reactActEnv = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 
+type MockShellSetScopeOptions = {
+    retainedViewKey?: string | null;
+    pendingRevocation?: boolean;
+    runtimeReason?: 'manual-disconnect' | 'signed-out';
+};
+
 function createMockShell(
     initialScope: NimiAppScope | null = null,
     initialSlots: Partial<Record<'tutor' | 'transcribe', NimiShellSlotState | null>> = {}
 ): NimiShellElement & {
-    _setScope: (next: NimiAppScope | null, options?: { retainedViewKey?: string | null }) => void;
+    _setScope: (next: NimiAppScope | null, options?: MockShellSetScopeOptions) => void;
     _setSlot: (slotId: 'tutor' | 'transcribe', state: NimiShellSlotState | null) => void;
     _dispatch: (type: string, detail?: unknown) => void;
     openCenter: ReturnType<typeof vi.fn>;
@@ -64,7 +72,13 @@ function createMockShell(
         },
         snapshot: {
             identity: { status: currentScope ? 'signed-in' : 'signed-out' },
-            runtime: currentScope ? { status: 'connected', displayName: 'Test Nimi PC' } : { status: 'disconnected' },
+            runtime: currentScope
+                ? { status: 'connected', displayName: 'Test Nimi PC' }
+                : ({ status: 'disconnected' } as {
+                      status: 'disconnected' | 'connected';
+                      displayName?: string;
+                      reason?: 'manual-disconnect' | 'signed-out';
+                  }),
             busy: 'none',
             issue: null,
             pendingRevocation: false,
@@ -80,13 +94,25 @@ function createMockShell(
         addEventListener: target.addEventListener.bind(target),
         removeEventListener: target.removeEventListener.bind(target),
         dispatchEvent: target.dispatchEvent.bind(target),
-        _setScope(next: NimiAppScope | null, options?: { retainedViewKey?: string | null }) {
+        _setScope(next: NimiAppScope | null, options?: MockShellSetScopeOptions) {
             currentScope = next;
-            const retainedViewKey = options?.retainedViewKey ?? (next ? next.viewKey : null);
+            const hasExplicitRetained = options !== undefined && 'retainedViewKey' in options;
+            const retainedViewKey = hasExplicitRetained
+                ? (options.retainedViewKey ?? null)
+                : next
+                  ? next.viewKey
+                  : null;
+            const pendingRevocation = options?.pendingRevocation ?? false;
             this.snapshot = {
                 ...this.snapshot,
                 identity: { status: next || retainedViewKey ? 'signed-in' : 'signed-out' },
-                runtime: next ? { status: 'connected', displayName: 'Test Nimi PC' } : { status: 'disconnected' },
+                runtime: next
+                    ? { status: 'connected', displayName: 'Test Nimi PC' }
+                    : {
+                          status: 'disconnected',
+                          ...(options?.runtimeReason ? { reason: options.runtimeReason } : {}),
+                      },
+                pendingRevocation,
                 webView: retainedViewKey ? { viewKey: retainedViewKey, scope: next } : null,
             };
         },
@@ -99,7 +125,7 @@ function createMockShell(
     };
 
     return shell as unknown as NimiShellElement & {
-        _setScope: (next: NimiAppScope | null, options?: { retainedViewKey?: string | null }) => void;
+        _setScope: (next: NimiAppScope | null, options?: MockShellSetScopeOptions) => void;
         _setSlot: (slotId: 'tutor' | 'transcribe', state: NimiShellSlotState | null) => void;
         _dispatch: (type: string, detail?: unknown) => void;
         openCenter: ReturnType<typeof vi.fn>;
@@ -173,7 +199,12 @@ describe('Nimi adaptation for asbplayer', () => {
         expect(isNimiAppSlotReady('tutor', shell)).toBe(true);
         expect(isNimiAppSlotReady('transcribe', shell)).toBe(false);
 
-        const snapshots: Array<{ connected: boolean; shellReady: boolean; tutorReady: boolean; transcribeReady: boolean }> = [];
+        const snapshots: Array<{
+            connected: boolean;
+            shellReady: boolean;
+            tutorReady: boolean;
+            transcribeReady: boolean;
+        }> = [];
         const unsubscribe = subscribePassiveNimiSession((snap) => {
             snapshots.push({
                 connected: snap.connected,
@@ -357,7 +388,13 @@ describe('Nimi adaptation for asbplayer', () => {
         const streamTurnMock = vi.fn(async () => ({
             cancel: cancelMock,
             async *[Symbol.asyncIterator]() {
-                yield { type: 'delta', sequence: '1', traceId: 'trace-1', itemIndex: 0, text: '**Translation**: Is that true?\n\n' };
+                yield {
+                    type: 'delta',
+                    sequence: '1',
+                    traceId: 'trace-1',
+                    itemIndex: 0,
+                    text: '**Translation**: Is that true?\n\n',
+                };
                 yield {
                     type: 'delta',
                     sequence: '2',
@@ -590,7 +627,7 @@ describe('Nimi adaptation for asbplayer', () => {
         const [writtenPath, writtenPayload] = writeJson.mock.calls[0];
         expect(writtenPath).toBe(MINED_CARDS_STORAGE_PATH);
         expect(JSON.stringify(writtenPayload)).toBe(JSON.stringify(normalizeNimiJsonPayload(writtenPayload)));
-        expect('audioAsset' in ((writtenPayload as { cards: Record<string, unknown>[] }).cards[0])).toBe(false);
+        expect('audioAsset' in (writtenPayload as { cards: Record<string, unknown>[] }).cards[0]).toBe(false);
 
         // Optional binary media assets upload
         const assetsWrite = vi.fn(async ({ relativePath, body }: { relativePath: string; body: Uint8Array }) => ({
@@ -762,7 +799,7 @@ describe('Nimi adaptation for asbplayer', () => {
         expect(latestHook!.state.cards.map((c) => c.id).sort()).toEqual(['local-only-1', 'remote-pc-1']);
         expect(readGuestCards()).toEqual([]);
 
-        // Revocation clears authenticated in-memory cache immediately
+        // Revocation clears authenticated in-memory cache immediately and sets revoked state
         await act(async () => {
             shell._setScope(null, { retainedViewKey: null });
             shell._dispatch('nimi:revoked', { reasonCode: 'AUTH_REVOKED' });
@@ -770,8 +807,628 @@ describe('Nimi adaptation for asbplayer', () => {
         });
         expect(latestHook!.state.storageMode).toBe('local');
         expect(latestHook!.state.cards).toEqual([]);
+        expect(latestHook!.state.session.revoked).toBe(true);
+
+        // Explicit signed-out clears revocation lock per app-shell 0.27 semantics
+        await act(async () => {
+            shell._setScope(null, { retainedViewKey: null });
+            shell._dispatch('nimi:scope-change', {
+                scope: null,
+                viewKey: null,
+                retained: false,
+                reason: 'signed-out',
+            });
+            await Promise.resolve();
+        });
+        expect(latestHook!.state.session.revoked).toBe(false);
+        expect(latestHook!.state.storageMode).toBe('local');
 
         clearGuestCards();
+        await act(async () => {
+            root.unmount();
+        });
+        container.remove();
+    });
+
+    it('clears private caches and prevents cross-account writes on viewKey switch and session-changed', async () => {
+        expect(isTransientScopeLoss({ scope: null, retained: false, reason: 'session-changed' })).toBe(false);
+        expect(isTransientScopeLoss({ scope: null, reason: 'session-changed' })).toBe(false);
+        expect(isTransientScopeLoss({ scope: null, retained: true, reason: 'signed-out' })).toBe(false);
+        expect(isTransientScopeLoss({ scope: null, retained: true, reason: 'revoked' })).toBe(false);
+
+        const shell = createMockShell(null);
+        setGetShellOverride(() => shell);
+
+        let latestHook: ReturnType<typeof useNimiStudyDeck> | null = null;
+        const onCancelInFlight = vi.fn();
+
+        function Harness() {
+            latestHook = useNimiStudyDeck({ onCancelInFlight });
+            return null;
+        }
+
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root: Root = createRoot(container);
+
+        await act(async () => {
+            root.render(<Harness />);
+        });
+
+        const aliceCard = createSampleCard({ id: 'alice-card-1', sentence: 'Alice private sentence' });
+        const bobCard = createSampleCard({ id: 'bob-card-1', sentence: 'Bob private sentence' });
+
+        const makeAccountScope = (viewKey: string, initialCards: MinedStudyCard[]) => {
+            let storedDoc: unknown = {
+                format: 'asbplayer.mined-cards/v1',
+                version: 1,
+                updatedAt: '2026-01-02T00:00:00.000Z',
+                cards: initialCards,
+            };
+            const writeJson = vi.fn(async (_path: string, value: unknown) => {
+                storedDoc = value;
+                return { value, sizeBytes: JSON.stringify(value).length };
+            });
+            const scope = {
+                viewKey,
+                signal: new AbortController().signal,
+                features: {},
+                client: {
+                    storage: {
+                        readJson: vi.fn(async () => ({
+                            value: storedDoc,
+                            sizeBytes: JSON.stringify(storedDoc).length,
+                        })),
+                        writeJson,
+                        assets: { write: vi.fn() },
+                    },
+                },
+            } as unknown as NimiAppScope;
+            return { scope, writeJson, getStoredDoc: () => storedDoc };
+        };
+
+        const alice = makeAccountScope('acct-alice', [aliceCard]);
+        const bob = makeAccountScope('acct-bob', [bobCard]);
+
+        // Connect as Alice
+        await act(async () => {
+            shell._setScope(alice.scope);
+            shell._dispatch('nimi:scope-change', {
+                scope: alice.scope,
+                viewKey: 'acct-alice',
+                retained: true,
+                reason: 'connected',
+            });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['alice-card-1']);
+
+        // Direct cross-account switch Alice -> Bob cancels in-flight jobs and clears Alice's cards
+        await act(async () => {
+            shell._setScope(bob.scope);
+            shell._dispatch('nimi:scope-change', {
+                scope: bob.scope,
+                viewKey: 'acct-bob',
+                retained: false,
+                reason: 'connected',
+            });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(onCancelInFlight).toHaveBeenCalled();
+        expect(latestHook!.state.session.viewKey).toBe('acct-bob');
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['bob-card-1']);
+
+        // Transient disconnect for Bob retains Bob's view, then saveDeckToNimiPc resolving as Alice MUST NOT write Bob's cards into Alice's storage
+        await act(async () => {
+            shell._setScope(null, { retainedViewKey: 'acct-bob' });
+            shell._dispatch('nimi:scope-change', {
+                scope: null,
+                viewKey: 'acct-bob',
+                retained: true,
+                reason: 'transient-disconnect',
+            });
+            await Promise.resolve();
+        });
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['bob-card-1']);
+
+        setRequireRuntimeOverride(async () => ({ ok: true, scope: alice.scope }));
+        await act(async () => {
+            const res = await latestHook!.saveDeckToNimiPc();
+            expect(res.ok).toBe(false);
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(alice.writeJson).not.toHaveBeenCalled();
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['alice-card-1']);
+
+        await act(async () => {
+            root.unmount();
+        });
+        container.remove();
+    });
+
+    it('preserves loaded media and subtitles when canceling AI or when optional transcribe slot is unconfigured', async () => {
+        const mediaFile = new File([new Uint8Array([82, 73, 70, 70])], 'lesson.wav', { type: 'audio/wav' });
+        const loadedSubtitles = [
+            {
+                index: 0,
+                text: '今日も頑張りましょう',
+                start: 1000,
+                end: 3000,
+                originalStart: 1000,
+                originalEnd: 3000,
+                track: 0,
+                displayTime: '00:01',
+                displayEndTime: '00:03',
+            },
+        ];
+        const onLoadGeneratedSubtitles = vi.fn();
+        const onSaveCard = vi.fn(async () => ({ ok: true, storageMode: 'local' as const }));
+
+        // 1. Optional transcribe slot unconfigured -> returns quietly, preserves active media & subtitles
+        setRequireRuntimeOverride(async () => ({
+            ok: false,
+            reason: 'slot-unconfigured',
+            reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+            prompted: true,
+            slotId: 'transcribe',
+        }));
+
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root: Root = createRoot(container);
+
+        const baseDeckState = {
+            session: {
+                shellReady: true,
+                connected: false,
+                retained: false,
+                viewKey: null,
+                scope: null,
+                revoked: false,
+                pcDisplayName: null,
+                slots: { tutor: false, transcribe: false },
+            },
+            storageMode: 'local' as const,
+            cards: [],
+            localCardsCount: 0,
+            syncStatus: 'local' as const,
+            lastSyncedAt: null,
+            syncError: null,
+            busy: false,
+        };
+
+        await act(async () => {
+            root.render(
+                <NimiLabDrawer
+                    open
+                    asDialog
+                    drawerWidth={400}
+                    activeTab="transcribe"
+                    onTabChange={vi.fn()}
+                    onClose={vi.fn()}
+                    uiLanguage="en"
+                    subtitles={loadedSubtitles}
+                    sourceName="lesson.srt"
+                    activeVideoFile={mediaFile}
+                    copyHistoryItems={[]}
+                    deckState={baseDeckState}
+                    onSaveCard={onSaveCard}
+                    onDeleteCard={vi.fn(async () => true)}
+                    onImportLocalCards={vi.fn(async () => ({ ok: false, importedCount: 0, connectionRequired: true }))}
+                    onImportCopyHistory={vi.fn(async () => ({ importedCount: 0, ok: true }))}
+                    onSaveDeckToNimiPc={vi.fn(async () => ({ ok: false, savedCount: 0, connectionRequired: true }))}
+                    onLoadDeckFromNimiPc={vi.fn(async () => ({ ok: false, connectionRequired: true }))}
+                    onLoadGeneratedSubtitles={onLoadGeneratedSubtitles}
+                    abortSignalVersion={0}
+                />
+            );
+        });
+
+        expect(document.body.textContent).toContain('lesson.wav');
+        const transcribeBtn = Array.from(document.body.querySelectorAll('button')).find((btn) =>
+            btn.textContent?.includes('Generate & Load Subtitles')
+        );
+        expect(transcribeBtn).toBeTruthy();
+        await act(async () => {
+            transcribeBtn!.click();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(document.body.querySelector('[role="alert"]')).toBeNull();
+        expect(onLoadGeneratedSubtitles).not.toHaveBeenCalled();
+        expect(document.body.textContent).toContain('lesson.wav');
+
+        // 2. Canceling an in-flight AI transcription does NOT drop active media or call onLoadGeneratedSubtitles
+        let releaseUpload!: () => void;
+        const uploadBlocked = new Promise<void>((resolve) => {
+            releaseUpload = resolve;
+        });
+        const cancelJob = vi.fn(async () => undefined);
+        const scope = {
+            viewKey: 'acct-1',
+            signal: new AbortController().signal,
+            features: {},
+            client: {
+                ai: {
+                    artifacts: {
+                        uploadStream: vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
+                            await new Promise<void>((resolve, reject) => {
+                                if (signal?.aborted) {
+                                    reject(new DOMException('Aborted', 'AbortError'));
+                                    return;
+                                }
+                                signal?.addEventListener(
+                                    'abort',
+                                    () => reject(new DOMException('Aborted', 'AbortError')),
+                                    { once: true }
+                                );
+                                void uploadBlocked.then(resolve);
+                            });
+                            return { artifactId: 'never', sizeBytes: 4, mimeType: 'audio/wav' };
+                        }),
+                    },
+                    scenarioJobs: { submit: vi.fn(), subscribe: vi.fn(), get: vi.fn(), cancel: cancelJob },
+                },
+            },
+        } as unknown as NimiAppScope;
+        setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+        await act(async () => {
+            transcribeBtn!.click();
+            await Promise.resolve();
+        });
+
+        const cancelBtn = Array.from(document.body.querySelectorAll('button')).find((btn) =>
+            btn.textContent?.includes('Cancel')
+        );
+        expect(cancelBtn).toBeTruthy();
+        await act(async () => {
+            cancelBtn!.click();
+            releaseUpload();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(onLoadGeneratedSubtitles).not.toHaveBeenCalled();
+        expect(document.body.textContent).toContain('lesson.wav');
+        expect(document.body.textContent).toContain('Transcription cancelled.');
+
+        // 3. Manual card saving in Tutor tab works cleanly without AI transcription or Nimi connection
+        await act(async () => {
+            root.render(
+                <NimiLabDrawer
+                    open
+                    asDialog
+                    drawerWidth={400}
+                    activeTab="tutor"
+                    onTabChange={vi.fn()}
+                    onClose={vi.fn()}
+                    uiLanguage="en"
+                    subtitles={loadedSubtitles}
+                    sourceName="lesson.srt"
+                    activeVideoFile={mediaFile}
+                    tutorTarget={{
+                        subtitle: loadedSubtitles[0],
+                        surroundingSubtitles: [],
+                        sourceName: 'lesson.srt',
+                    }}
+                    copyHistoryItems={[]}
+                    deckState={baseDeckState}
+                    onSaveCard={onSaveCard}
+                    onDeleteCard={vi.fn(async () => true)}
+                    onImportLocalCards={vi.fn(async () => ({ ok: false, importedCount: 0, connectionRequired: true }))}
+                    onImportCopyHistory={vi.fn(async () => ({ importedCount: 0, ok: true }))}
+                    onSaveDeckToNimiPc={vi.fn(async () => ({ ok: false, savedCount: 0, connectionRequired: true }))}
+                    onLoadDeckFromNimiPc={vi.fn(async () => ({ ok: false, connectionRequired: true }))}
+                    onLoadGeneratedSubtitles={onLoadGeneratedSubtitles}
+                    abortSignalVersion={0}
+                />
+            );
+        });
+
+        const saveBtn = Array.from(document.body.querySelectorAll('button')).find((btn) =>
+            btn.textContent?.includes('Save to Deck')
+        );
+        expect(saveBtn).toBeTruthy();
+        await act(async () => {
+            saveBtn!.click();
+            await Promise.resolve();
+        });
+        expect(onSaveCard).toHaveBeenCalledTimes(1);
+        expect(document.body.textContent).toContain('Saved to Study Deck.');
+
+        await act(async () => {
+            root.unmount();
+        });
+        container.remove();
+    });
+
+    it('keeps stable Hosted Web viewKey across per-connection scope rekeys, fails closed on cross-account switch, and handles pendingRevocation + state-change-only sign-out', async () => {
+        const makeHostedScope = (
+            connectionViewKey: string,
+            backingStore: { doc: unknown; writeJson: ReturnType<typeof vi.fn> }
+        ) => {
+            const controller = new AbortController();
+            const scope = {
+                viewKey: connectionViewKey,
+                signal: controller.signal,
+                features: {},
+                client: {
+                    storage: {
+                        readJson: vi.fn(async () => ({
+                            value: backingStore.doc,
+                            sizeBytes: JSON.stringify(backingStore.doc).length,
+                        })),
+                        writeJson: backingStore.writeJson,
+                        assets: { write: vi.fn() },
+                    },
+                },
+            } as unknown as NimiAppScope;
+            return { scope, controller };
+        };
+
+        const aliceCard = createSampleCard({ id: 'web-alice-1', sentence: 'Hosted Web Alice card' });
+        const aliceStore = {
+            doc: {
+                format: 'asbplayer.mined-cards/v1',
+                version: 1,
+                updatedAt: '2026-01-02T00:00:00.000Z',
+                cards: [aliceCard],
+            } as unknown,
+            writeJson: vi.fn(async (_path: string, value: unknown) => {
+                aliceStore.doc = value;
+                return { value, sizeBytes: JSON.stringify(value).length };
+            }),
+        };
+
+        const bobCard = createSampleCard({ id: 'web-bob-1', sentence: 'Hosted Web Bob card' });
+        const bobStore = {
+            doc: {
+                format: 'asbplayer.mined-cards/v1',
+                version: 1,
+                updatedAt: '2026-01-02T00:00:00.000Z',
+                cards: [bobCard],
+            } as unknown,
+            writeJson: vi.fn(async (_path: string, value: unknown) => {
+                bobStore.doc = value;
+                return { value, sizeBytes: JSON.stringify(value).length };
+            }),
+        };
+
+        const shell = createMockShell(null);
+        setGetShellOverride(() => shell);
+
+        // Verify resolveStableNimiViewKey prioritizes explicit > matching webView.viewKey > scope.viewKey,
+        // and NEVER attributes a stale/unmatched webView.viewKey to a different live scope.
+        const conn1 = makeHostedScope('connection-1', aliceStore);
+        const unrelatedConn = makeHostedScope('connection-other', bobStore);
+        shell._setScope(conn1.scope, { retainedViewKey: 'web-1-1' });
+        expect(resolveStableNimiViewKey(shell, conn1.scope)).toBe('web-1-1');
+        expect(resolveStableNimiViewKey(shell, null)).toBe('web-1-1');
+        expect(resolveStableNimiViewKey(shell, unrelatedConn.scope)).toBe('connection-other');
+        expect(resolveStableNimiViewKey(shell, conn1.scope, 'explicit-view')).toBe('explicit-view');
+        expect(readPassiveNimiSessionSnapshot(shell).viewKey).toBe('web-1-1');
+
+        let latestHook: ReturnType<typeof useNimiStudyDeck> | null = null;
+        const onCancelInFlight = vi.fn();
+
+        function Harness() {
+            latestHook = useNimiStudyDeck({ onCancelInFlight });
+            return null;
+        }
+
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root: Root = createRoot(container);
+
+        await act(async () => {
+            root.render(<Harness />);
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        // Initial Hosted Web connect + same-tick nimi:state-change keeps stable viewKey 'web-1-1' (never clobbered to 'connection-1')
+        await act(async () => {
+            shell._dispatch('nimi:scope-change', {
+                scope: conn1.scope,
+                viewKey: 'web-1-1',
+                retained: true,
+                reason: 'connected',
+            });
+            shell._dispatch('nimi:state-change', { snapshot: shell.snapshot });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(latestHook!.state.session.viewKey).toBe('web-1-1');
+        expect(latestHook!.state.storageMode).toBe('nimi-pc');
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['web-alice-1']);
+        expect(onCancelInFlight).not.toHaveBeenCalled();
+
+        // Hosted Web transient disconnect (scope: null, detail.viewKey: 'web-1-1', retained: true) MUST preserve loaded deck!
+        await act(async () => {
+            shell._setScope(null, { retainedViewKey: 'web-1-1' });
+            conn1.controller.abort();
+            shell._dispatch('nimi:disconnected', { manual: false, retained: true });
+            shell._dispatch('nimi:scope-change', {
+                scope: null,
+                viewKey: 'web-1-1',
+                retained: true,
+                reason: 'transient-disconnect',
+            });
+            shell._dispatch('nimi:state-change', { snapshot: shell.snapshot });
+            await Promise.resolve();
+        });
+        expect(onCancelInFlight).toHaveBeenCalled();
+        expect(latestHook!.state.storageMode).toBe('nimi-pc');
+        expect(latestHook!.state.session.retained).toBe(true);
+        expect(latestHook!.state.session.viewKey).toBe('web-1-1');
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['web-alice-1']);
+
+        onCancelInFlight.mockClear();
+
+        // Hosted Web transient recovery: NEW per-connection scope ('connection-2') under SAME stable viewKey ('web-1-1')
+        const conn2 = makeHostedScope('connection-2', aliceStore);
+        await act(async () => {
+            shell._setScope(conn2.scope, { retainedViewKey: 'web-1-1' });
+            shell._dispatch('nimi:scope-change', {
+                scope: conn2.scope,
+                viewKey: 'web-1-1',
+                retained: true,
+                reason: 'connected',
+            });
+            shell._dispatch('nimi:state-change', { snapshot: shell.snapshot });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(onCancelInFlight).not.toHaveBeenCalled();
+        expect(latestHook!.state.session.viewKey).toBe('web-1-1');
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['web-alice-1']);
+
+        // Same-account saveCard after transient disconnect with a fresh per-connection scope ('connection-3') under 'web-1-1' succeeds without wiping deck
+        await act(async () => {
+            shell._setScope(null, { retainedViewKey: 'web-1-1' });
+            conn2.controller.abort();
+            shell._dispatch('nimi:scope-change', {
+                scope: null,
+                viewKey: 'web-1-1',
+                retained: true,
+                reason: 'transient-disconnect',
+            });
+            await Promise.resolve();
+        });
+        const conn3 = makeHostedScope('connection-3', aliceStore);
+        shell._setScope(conn3.scope, { retainedViewKey: 'web-1-1' });
+        setRequireRuntimeOverride(async () => ({ ok: true, scope: conn3.scope }));
+
+        const addedAliceCard = createSampleCard({ id: 'web-alice-2', sentence: 'Saved after reconnect' });
+        await act(async () => {
+            const savedCard = await latestHook!.saveCard(addedAliceCard);
+            expect(savedCard).toEqual({ ok: true, storageMode: 'nimi-pc' });
+        });
+        expect(latestHook!.state.session.viewKey).toBe('web-1-1');
+        expect(latestHook!.state.session.scope).toBe(conn3.scope);
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['web-alice-2', 'web-alice-1']);
+
+        await act(async () => {
+            const savedDeck = await latestHook!.saveDeckToNimiPc();
+            expect(savedDeck).toEqual({ ok: true, savedCount: 2, connectionRequired: false });
+        });
+        expect(aliceStore.writeJson).toHaveBeenCalledTimes(2);
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['web-alice-2', 'web-alice-1']);
+
+        // Direct saveDeckToNimiPc right after transient disconnect with a brand-new per-connection scope ('connection-3b')
+        // under the same stable 'web-1-1' MUST NOT re-hydrate stale remote state over the unsynced in-memory deck
+        await act(async () => {
+            shell._setScope(null, { retainedViewKey: 'web-1-1' });
+            conn3.controller.abort();
+            shell._dispatch('nimi:scope-change', {
+                scope: null,
+                viewKey: 'web-1-1',
+                retained: true,
+                reason: 'transient-disconnect',
+            });
+            await Promise.resolve();
+        });
+        const staleRemoteBackup = aliceStore.doc;
+        aliceStore.doc = {
+            format: 'asbplayer.mined-cards/v1',
+            version: 1,
+            updatedAt: '2026-01-01T00:00:00.000Z',
+            cards: [aliceCard],
+        };
+        const conn3b = makeHostedScope('connection-3b', aliceStore);
+        shell._setScope(conn3b.scope, { retainedViewKey: 'web-1-1' });
+        setRequireRuntimeOverride(async () => ({ ok: true, scope: conn3b.scope }));
+        await act(async () => {
+            const directSaved = await latestHook!.saveDeckToNimiPc();
+            expect(directSaved).toEqual({ ok: true, savedCount: 2, connectionRequired: false });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(latestHook!.state.session.viewKey).toBe('web-1-1');
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['web-alice-2', 'web-alice-1']);
+        expect((aliceStore.doc as { cards: MinedStudyCard[] }).cards.map((c) => c.id)).toEqual([
+            'web-alice-2',
+            'web-alice-1',
+        ]);
+        expect(staleRemoteBackup).toBeTruthy();
+
+        // Cross-account switch on Hosted Web ('web-1-1' -> 'web-2-1') cancels in-flight, clears Alice's cache, hydrates Bob
+        const bobConn = makeHostedScope('connection-4', bobStore);
+        await act(async () => {
+            shell._setScope(bobConn.scope, { retainedViewKey: 'web-2-1' });
+            shell._dispatch('nimi:scope-change', {
+                scope: bobConn.scope,
+                viewKey: 'web-2-1',
+                retained: false,
+                reason: 'connected',
+            });
+            shell._dispatch('nimi:state-change', { snapshot: shell.snapshot });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(onCancelInFlight).toHaveBeenCalled();
+        expect(latestHook!.state.session.viewKey).toBe('web-2-1');
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['web-bob-1']);
+
+        // Retained Bob save resolving under Alice's Hosted Web view ('web-1-1') MUST fail closed and never write Bob's cards to Alice
+        await act(async () => {
+            shell._setScope(null, { retainedViewKey: 'web-2-1' });
+            shell._dispatch('nimi:scope-change', {
+                scope: null,
+                viewKey: 'web-2-1',
+                retained: true,
+                reason: 'transient-disconnect',
+            });
+            await Promise.resolve();
+        });
+        aliceStore.writeJson.mockClear();
+        const aliceConnAgain = makeHostedScope('connection-5', aliceStore);
+        shell._setScope(aliceConnAgain.scope, { retainedViewKey: 'web-1-1' });
+        setRequireRuntimeOverride(async () => ({ ok: true, scope: aliceConnAgain.scope }));
+        await act(async () => {
+            const blockedCrossAccountSave = await latestHook!.saveDeckToNimiPc();
+            expect(blockedCrossAccountSave).toEqual({ ok: false, savedCount: 0, connectionRequired: false });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(aliceStore.writeJson).not.toHaveBeenCalled();
+        expect(latestHook!.state.session.viewKey).toBe('web-1-1');
+        expect(latestHook!.state.cards.map((c) => c.id)).toEqual(['web-alice-2', 'web-alice-1']);
+
+        // Same-tick nimi:state-change after nimi:revoked keeps revocation locked, even if signOut failed server-side (pendingRevocation: true)
+        await act(async () => {
+            shell._setScope(null, {
+                retainedViewKey: null,
+                pendingRevocation: true,
+                runtimeReason: 'signed-out',
+            });
+            shell._dispatch('nimi:revoked', { reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED' });
+            shell._dispatch('nimi:state-change', { snapshot: shell.snapshot });
+            await Promise.resolve();
+        });
+        expect(readPassiveNimiSessionSnapshot(shell).revoked).toBe(true);
+        expect(latestHook!.state.session.revoked).toBe(true);
+        expect(latestHook!.state.storageMode).toBe('local');
+        expect(latestHook!.state.cards).toEqual([]);
+
+        // Explicit signed-out delivered via nimi:state-change ONLY (once pendingRevocation clears to false) unlocks revocation
+        await act(async () => {
+            shell._setScope(null, {
+                retainedViewKey: null,
+                pendingRevocation: false,
+                runtimeReason: 'signed-out',
+            });
+            shell._dispatch('nimi:state-change', { snapshot: shell.snapshot });
+            await Promise.resolve();
+        });
+        expect(readPassiveNimiSessionSnapshot(shell).revoked).toBe(false);
+        expect(latestHook!.state.session.revoked).toBe(false);
+        expect(latestHook!.state.storageMode).toBe('local');
+
         await act(async () => {
             root.unmount();
         });

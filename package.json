@@ -5,8 +5,8 @@
   "type": "module",
   "license": "AGPL-3.0-or-later",
   "dependencies": {
-    "@nimiplatform/sdk": "^0.26.0",
-    "@nimiplatform/app-shell": "^0.26.0"
+    "@nimiplatform/sdk": "^0.27.0",
+    "@nimiplatform/app-shell": "^0.27.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",
@@ -22,7 +22,7 @@
     "typescript": "catalog:",
     "typescript-eslint": "^8.59.1",
     "vitest": "5.1.2",
-    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/app-tools": "^0.18.0",
     "@nimiplatform/nimi-coding": "^0.7.1"
   },
   "packageManager": "pnpm@10.34.9",
@@ -32,6 +32,8 @@
   "scripts": {
     "build": "node client/node_modules/vite/bin/vite.js build client",
     "build:web": "node client/node_modules/vite/bin/vite.js build client --mode web",
+    "build:web:release": "node scripts/build-web-release.mjs",
+    "typecheck": "pnpm --filter @project/common run typecheck && pnpm --filter @project/client run compile",
     "check": "nimi-app check",
     "dev": "nimi-app dev --shell electron",
     "dev:renderer": "node client/node_modules/vite/bin/vite.js client --host 127.0.0.1 --port 4419 --strictPort",

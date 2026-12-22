@@ -13,8 +13,10 @@ import {
 } from '@project/client/src/nimi/cards-storage';
 import type { MinedStudyCard } from '@project/client/src/nimi/cards-storage';
 import {
+    getActiveNimiShell,
     guardNimiRuntime,
     isNimiConnectionRequiredResult,
+    resolveStableNimiViewKey,
     subscribePassiveNimiSession,
 } from '@project/client/src/nimi/session';
 import type { NimiSessionSnapshot } from '@project/client/src/nimi/session';
@@ -95,9 +97,16 @@ export function useNimiStudyDeck(
         );
     }, [enabled, clearAuthenticatedCache]);
 
-    const adoptLiveScope = useCallback((scope: NimiAppScope) => {
+    const adoptLiveScope = useCallback((scope: NimiAppScope, viewKeyOverride?: string | null) => {
+        const resolvedViewKey = resolveStableNimiViewKey(getActiveNimiShell(), scope, viewKeyOverride);
         setSession((prev) => {
-            if (prev.scope === scope && prev.connected && prev.retained && !prev.revoked) {
+            if (
+                prev.scope === scope &&
+                prev.connected &&
+                prev.retained &&
+                !prev.revoked &&
+                prev.viewKey === resolvedViewKey
+            ) {
                 return prev;
             }
             return {
@@ -105,7 +114,7 @@ export function useNimiStudyDeck(
                 shellReady: true,
                 connected: true,
                 retained: true,
-                viewKey: scope.viewKey,
+                viewKey: resolvedViewKey,
                 scope,
                 revoked: false,
             };
@@ -118,9 +127,9 @@ export function useNimiStudyDeck(
                 return false;
             }
 
-            adoptLiveScope(scope);
+            const viewKey = resolveStableNimiViewKey(getActiveNimiShell(), scope, viewKeyOverride) ?? '__connected__';
+            adoptLiveScope(scope, viewKey);
             const seq = ++hydrateSeqRef.current;
-            const viewKey = viewKeyOverride ?? scope.viewKey ?? '__connected__';
             const switchedAccount = activeViewKeyRef.current !== null && activeViewKeyRef.current !== viewKey;
             if (switchedAccount) {
                 setAccountCards([]);
@@ -154,8 +163,13 @@ export function useNimiStudyDeck(
     useEffect(() => {
         if (!enabled) return;
         if (session.connected && session.scope && !session.scope.signal.aborted) {
-            if (hydratedScopeRef.current !== session.scope) {
-                void hydrateAccountCards(session.scope, session.viewKey);
+            const nextViewKey =
+                resolveStableNimiViewKey(getActiveNimiShell(), session.scope, session.viewKey) ?? '__connected__';
+            if (
+                hydratedScopeRef.current !== session.scope ||
+                (activeViewKeyRef.current !== null && activeViewKeyRef.current !== nextViewKey)
+            ) {
+                void hydrateAccountCards(session.scope, nextViewKey);
             }
         } else if (!session.retained && activeViewKeyRef.current !== null) {
             clearAuthenticatedCache();
@@ -164,6 +178,7 @@ export function useNimiStudyDeck(
 
     const persistAccountCards = useCallback(async (nextCards: MinedStudyCard[], scope: NimiAppScope) => {
         if (scope.signal.aborted) {
+            setBusy(false);
             setSyncStatus('unsynced');
             setSyncError('Disconnected from Nimi PC. Changes are not saved to Nimi PC.');
             return false;
@@ -218,6 +233,34 @@ export function useNimiStudyDeck(
         return { ok: true, scope: guard.scope };
     }, [session.connected, session.scope]);
 
+    const ensureBaseAccountCardsForScope = useCallback(
+        async (scope: NimiAppScope): Promise<MinedStudyCard[]> => {
+            const nextViewKey =
+                resolveStableNimiViewKey(
+                    getActiveNimiShell(),
+                    scope,
+                    scope === session.scope ? session.viewKey : null
+                ) ?? '__connected__';
+            const sameAccount = activeViewKeyRef.current !== null && activeViewKeyRef.current === nextViewKey;
+            if (sameAccount && hydratedScopeRef.current !== null) {
+                adoptLiveScope(scope, nextViewKey);
+                hydratedScopeRef.current = scope;
+                return accountCards;
+            }
+            if (activeViewKeyRef.current !== null && activeViewKeyRef.current !== nextViewKey) {
+                setAccountCards([]);
+                setLastSyncedAt(null);
+            }
+            activeViewKeyRef.current = nextViewKey;
+            hydratedScopeRef.current = scope;
+            setActiveAccountViewKey(nextViewKey);
+            adoptLiveScope(scope, nextViewKey);
+            const loaded = await readRuntimeMinedCards(scope.client.storage);
+            return [...loaded.cards];
+        },
+        [accountCards, adoptLiveScope, session.scope, session.viewKey]
+    );
+
     const saveCard = useCallback(
         async (
             card: MinedStudyCard,
@@ -253,6 +296,7 @@ export function useNimiStudyDeck(
             setSyncStatus('saving');
             setSyncError(null);
             try {
+                const baseCards = await ensureBaseAccountCardsForScope(scope);
                 let enrichedCard = card;
                 if (media && (media.audio?.base64 || media.image?.base64)) {
                     const assetRefs = await uploadCardMediaAssets(scope.client.storage, card.id, media);
@@ -261,18 +305,19 @@ export function useNimiStudyDeck(
                         ...assetRefs,
                     };
                 }
-                const nextCards = [enrichedCard, ...accountCards.filter((existing) => existing.id !== enrichedCard.id)];
+                const nextCards = [enrichedCard, ...baseCards.filter((existing) => existing.id !== enrichedCard.id)];
                 const saved = await persistAccountCards(nextCards, scope);
                 return { ok: saved, storageMode: 'nimi-pc' };
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error);
                 setSyncStatus('unsynced');
                 setSyncError(`Failed to save card to Nimi PC: ${message}`);
-                setBusy(false);
                 return { ok: false, storageMode: 'nimi-pc' };
+            } finally {
+                setBusy(false);
             }
         },
-        [hasAccountView, localCards, accountCards, resolveActiveAccountScope, persistAccountCards]
+        [hasAccountView, localCards, resolveActiveAccountScope, ensureBaseAccountCardsForScope, persistAccountCards]
     );
 
     const deleteCard = useCallback(
@@ -287,10 +332,11 @@ export function useNimiStudyDeck(
             if (!resolved.ok) {
                 return false;
             }
-            const nextAccount = accountCards.filter((card) => card.id !== cardId);
+            const baseCards = await ensureBaseAccountCardsForScope(resolved.scope);
+            const nextAccount = baseCards.filter((card) => card.id !== cardId);
             return persistAccountCards(nextAccount, resolved.scope);
         },
-        [hasAccountView, localCards, accountCards, resolveActiveAccountScope, persistAccountCards]
+        [hasAccountView, localCards, resolveActiveAccountScope, ensureBaseAccountCardsForScope, persistAccountCards]
     );
 
     const importLocalCardsToNimiPc = useCallback(async (): Promise<{
@@ -309,15 +355,8 @@ export function useNimiStudyDeck(
             return { ok: true, importedCount: 0, connectionRequired: false };
         }
 
-        const baseCards =
-            activeViewKeyRef.current !== null
-                ? accountCards
-                : (await readRuntimeMinedCards(scope.client.storage)).cards;
+        const baseCards = await ensureBaseAccountCardsForScope(scope);
         const merged = mergeMinedCards(baseCards, currentLocal);
-        activeViewKeyRef.current = scope.viewKey ?? '__connected__';
-        hydratedScopeRef.current = scope;
-        setActiveAccountViewKey(activeViewKeyRef.current);
-        adoptLiveScope(scope);
 
         const confirmed = await persistAccountCards(merged, scope);
         if (confirmed) {
@@ -329,7 +368,7 @@ export function useNimiStudyDeck(
             importedCount: confirmed ? currentLocal.length : 0,
             connectionRequired: false,
         };
-    }, [resolveActiveAccountScope, accountCards, adoptLiveScope, persistAccountCards]);
+    }, [resolveActiveAccountScope, ensureBaseAccountCardsForScope, persistAccountCards]);
 
     const importFromCopyHistory = useCallback(
         async (
@@ -350,7 +389,7 @@ export function useNimiStudyDeck(
                 activeScope = resolved.scope;
             }
 
-            const currentList = activeScope ? accountCards : localCards;
+            const currentList = activeScope ? await ensureBaseAccountCardsForScope(activeScope) : localCards;
             const existingIds = new Set(currentList.map((card) => card.id));
             const newItems = items.filter((item) => !existingIds.has(item.id));
             if (newItems.length === 0) return { importedCount: 0, ok: true };
@@ -386,7 +425,7 @@ export function useNimiStudyDeck(
             const ok = await persistAccountCards(merged, activeScope);
             return { importedCount: ok ? converted.length : 0, ok };
         },
-        [hasAccountView, resolveActiveAccountScope, accountCards, localCards, persistAccountCards]
+        [hasAccountView, resolveActiveAccountScope, ensureBaseAccountCardsForScope, localCards, persistAccountCards]
     );
 
     const saveDeckToNimiPc = useCallback(async (): Promise<{
@@ -408,14 +447,20 @@ export function useNimiStudyDeck(
 
         const { scope } = guard;
         try {
+            const nextViewKey =
+                resolveStableNimiViewKey(
+                    getActiveNimiShell(),
+                    scope,
+                    scope === session.scope ? session.viewKey : null
+                ) ?? '__connected__';
             if (!hasAccountView) {
                 const currentLocal = readGuestCards();
                 const remote = await readRuntimeMinedCards(scope.client.storage);
                 const merged = mergeMinedCards(remote.cards, currentLocal);
-                activeViewKeyRef.current = scope.viewKey ?? '__connected__';
+                activeViewKeyRef.current = nextViewKey;
                 hydratedScopeRef.current = scope;
-                setActiveAccountViewKey(activeViewKeyRef.current);
-                adoptLiveScope(scope);
+                setActiveAccountViewKey(nextViewKey);
+                adoptLiveScope(scope, nextViewKey);
                 const confirmed = await persistAccountCards(merged, scope);
                 if (confirmed && currentLocal.length > 0) {
                     clearGuestCards();
@@ -428,7 +473,18 @@ export function useNimiStudyDeck(
                 };
             }
 
-            adoptLiveScope(scope);
+            if (activeViewKeyRef.current !== null && activeViewKeyRef.current !== nextViewKey) {
+                // Account changed before save: hydrate the new account's deck without writing the prior account's cache.
+                await hydrateAccountCards(scope, nextViewKey);
+                return {
+                    ok: false,
+                    savedCount: 0,
+                    connectionRequired: false,
+                };
+            }
+
+            hydratedScopeRef.current = scope;
+            adoptLiveScope(scope, nextViewKey);
             const confirmed = await persistAccountCards(accountCards, scope);
             return {
                 ok: confirmed,
@@ -441,7 +497,15 @@ export function useNimiStudyDeck(
             setSyncError(`Failed to save study deck to Nimi PC: ${message}`);
             return { ok: false, savedCount: 0, connectionRequired: false };
         }
-    }, [hasAccountView, accountCards, adoptLiveScope, persistAccountCards]);
+    }, [
+        hasAccountView,
+        accountCards,
+        adoptLiveScope,
+        hydrateAccountCards,
+        persistAccountCards,
+        session.scope,
+        session.viewKey,
+    ]);
 
     const loadDeckFromNimiPc = useCallback(async (): Promise<{
         readonly ok: boolean;
@@ -457,9 +521,14 @@ export function useNimiStudyDeck(
                 connectionRequired: isNimiConnectionRequiredResult(guard),
             };
         }
-        const ok = await hydrateAccountCards(guard.scope, guard.scope.viewKey);
+        const nextViewKey = resolveStableNimiViewKey(
+            getActiveNimiShell(),
+            guard.scope,
+            guard.scope === session.scope ? session.viewKey : null
+        );
+        const ok = await hydrateAccountCards(guard.scope, nextViewKey);
         return { ok, connectionRequired: false };
-    }, [hydrateAccountCards]);
+    }, [hydrateAccountCards, session.scope, session.viewKey]);
 
     const storageMode: 'local' | 'nimi-pc' = hasAccountView ? 'nimi-pc' : 'local';
     const cards = hasAccountView ? accountCards : localCards;

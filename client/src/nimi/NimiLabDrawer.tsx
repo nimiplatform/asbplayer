@@ -177,6 +177,19 @@ export default function NimiLabDrawer({
     const [deckSearch, setDeckSearch] = useState<string>('');
     const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
     const [deckNotice, setDeckNotice] = useState<string | null>(null);
+    const prevAccountViewKeyRef = useRef<string | null>(deckState.session.viewKey);
+
+    // Clear per-account deck UI selection when switching accounts or ending a non-retained session,
+    // without touching active media/subtitles, local mined cards, or unsent text inputs.
+    useEffect(() => {
+        const nextKey = deckState.session.viewKey;
+        const prevKey = prevAccountViewKeyRef.current;
+        if (prevKey !== null && (nextKey !== prevKey || !deckState.session.retained)) {
+            setExpandedCardId(null);
+            setDeckNotice(null);
+        }
+        prevAccountViewKeyRef.current = deckState.session.retained ? nextKey : null;
+    }, [deckState.session.viewKey, deckState.session.retained]);
 
     // Cancel active AI operations whenever scope is revoked / signed out / cleared.
     useEffect(() => {
