@@ -3,6 +3,7 @@
 interface ImportMetaEnv {
     readonly MODE: string;
     readonly VITE_APP_VERSION_REPO_PATH: string;
+    readonly VITE_NIMI_CARRIER?: 'web' | 'managed-web';
 }
 
 interface ImportMeta {

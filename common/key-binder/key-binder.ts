@@ -191,7 +191,10 @@ export interface KeyBinder {
 export class DefaultKeyBinder implements KeyBinder {
     private readonly keyBindSet: KeyBindSet;
 
-    constructor(keyBindSet: KeyBindSet) {
+    constructor(
+        keyBindSet: KeyBindSet,
+        private readonly acceptsEvent?: (event: KeyboardEvent) => boolean
+    ) {
         this.keyBindSet = keyBindSet;
     }
 
@@ -1237,7 +1240,7 @@ export class DefaultKeyBinder implements KeyBinder {
 
         const wrappedHandler = (event: KeyboardEvent) => {
             if (event.type === 'keydown') {
-                handled = handler(event);
+                handled = (!this.acceptsEvent || this.acceptsEvent(event)) && handler(event);
             } else if (event.type === 'keyup') {
                 if (handled) {
                     event.preventDefault();

@@ -158,7 +158,8 @@ const useStyles = makeStyles<Theme, VideoPlayerStyleProps>(() => ({
     root: {
         position: 'relative',
         backgroundColor: 'black',
-        height: '100dvh',
+        height: '100%',
+        containerType: 'inline-size',
         overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
@@ -167,6 +168,9 @@ const useStyles = makeStyles<Theme, VideoPlayerStyleProps>(() => ({
         touchAction: 'manipulation',
     },
     video: {
+        width: '100%',
+        height: '100%',
+        objectFit: 'contain',
         margin: 'auto',
     },
     cursorHidden: {
@@ -233,10 +237,11 @@ const useStyles = makeStyles<Theme, VideoPlayerStyleProps>(() => ({
 function notifyReady(
     element: ExperimentalHTMLVideoElement,
     playerChannel: PlayerChannel,
+    popOut: boolean,
     setAudioTracks: React.Dispatch<React.SetStateAction<AudioTrackModel[] | undefined>>,
     setSelectedAudioTrack: React.Dispatch<React.SetStateAction<string | undefined>>
 ) {
-    if (window.outerWidth && element.videoWidth > 0 && element.videoHeight > 0) {
+    if (popOut && window.outerWidth && element.videoWidth > 0 && element.videoHeight > 0) {
         const availWidth = window.screen.availWidth - (window.outerWidth - window.innerWidth);
         const availHeight = window.screen.availHeight - (window.outerHeight - window.innerHeight);
         const resizeRatio = Math.min(1, Math.min(availWidth / element.videoWidth, availHeight / element.videoHeight));
@@ -426,6 +431,7 @@ interface Props {
     artworkUrl: string;
     channel: string;
     popOut: boolean;
+    roomForSubtitles?: boolean;
     miningContext: MiningContext;
     ankiDialogOpen: boolean;
     seekRequest?: SeekRequest;
@@ -486,6 +492,7 @@ export default function VideoPlayer({
     artworkUrl,
     channel,
     popOut,
+    roomForSubtitles,
     miningContext,
     ankiDialogOpen,
     seekRequest,
@@ -521,10 +528,6 @@ export default function VideoPlayer({
         setExternalAudio(element);
     }, []);
     const [windowWidth, windowHeight] = useWindowSize(true);
-    if (videoRef.current) {
-        videoRef.current.width = windowWidth;
-        videoRef.current.height = windowHeight;
-    }
     const playerChannel = useMemo(() => {
         asbTrace('playback/video-player', 'Creating player channel');
         return new PlayerChannel(channel);
@@ -563,7 +566,8 @@ export default function VideoPlayer({
         });
     }, [video]);
     const [playerChannelSubscribed, setPlayerChannelSubscribed] = useState<boolean>(false);
-    const { fullscreen, requestFullscreen, supported: fullscreenSupported } = useFullscreen();
+    const containerRef = useRef<HTMLDivElement>(null);
+    const { fullscreen, requestFullscreen, supported: fullscreenSupported } = useFullscreen(containerRef);
     const [iosPlayOverlayDismissed, setIosPlayOverlayDismissed] = useState(false);
     const playing = () => !videoRef.current?.paused || false;
     const [lengthMs, setLengthMs] = useState<number>(0);
@@ -623,14 +627,9 @@ export default function VideoPlayer({
     );
     const [subtitlePlayerHidden, setSubtitlePlayerHidden] = useState<boolean>(false);
     const [appBarHidden, setAppBarHidden] = useState<boolean>(playbackPreferences.theaterMode);
-    const parentBody = parent?.document?.body;
-    const stackedPortrait =
-        isMobile && !popOut && !fullscreen && !!parentBody && parentBody.clientHeight > parentBody.clientWidth;
-    // Player can hide the list for lack of width in the side-by-side layout.
-    const notEnoughRoomForSubtitlePlayer =
-        !stackedPortrait && !subtitlePlayerHidden && parentBody?.clientWidth === document.body.clientWidth;
+    const stackedPortrait = isMobile && !popOut && !fullscreen && windowHeight > windowWidth;
     const hideSubtitlePlayerToggleEnabled =
-        subtitles?.length > 0 && !popOut && !fullscreen && !notEnoughRoomForSubtitlePlayer;
+        subtitles?.length > 0 && !popOut && !fullscreen && (stackedPortrait || roomForSubtitles);
     const stackedPortraitWithSubtitles = stackedPortrait && !subtitlePlayerHidden && hasSubtitles;
     const topSafeAreaEnabled = fullscreen || (appBarHidden && !stackedPortraitWithSubtitles);
     const bottomSafeAreaEnabled = !stackedPortraitWithSubtitles;
@@ -664,7 +663,6 @@ export default function VideoPlayer({
     const mousePositionRef = useRef<Point | undefined>(undefined);
     const [showCursor, setShowCursor] = useState<boolean>(isMobile);
     const lastMouseMovementTimestamp = useRef<number>(0);
-    const containerRef = useRef<HTMLDivElement>(null);
     const tokenSelectionRef = useRef<ReturnType<typeof useTokenSelection>>(null);
     const [alert, setAlert] = useState<{ open: boolean; notifications: AlertNotification[] }>({
         open: false,
@@ -704,7 +702,7 @@ export default function VideoPlayer({
         setTopSubtitlePositionOffset(subtitleSettings.topSubtitlePositionOffset);
     }, [subtitleSettings]);
 
-    const keyBinder = useAppKeyBinder(miscSettings.keyBindSet, extension);
+    const keyBinder = useAppKeyBinder(miscSettings.keyBindSet, extension, popOut ? 'popout' : 'video');
     useRecipeKeyBindings(keyBinder, miscSettings, onSettingsChanged, false, subtitles);
 
     useEffect(() => {
@@ -806,6 +804,7 @@ export default function VideoPlayer({
         (element: HTMLVideoElement | null) => {
             if (!element) {
                 asbTrace('playback/video-player', 'Detached video element');
+                if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
                 videoRef.current = undefined;
                 firstFrameLoadedRef.current = false;
                 setFirstFrameLoaded(false);
@@ -844,7 +843,7 @@ export default function VideoPlayer({
                 }
             };
             const handleLoadedData = () => {
-                notifyReady(videoElement, playerChannel, setAudioTracks, setSelectedAudioTrack);
+                notifyReady(videoElement, playerChannel, popOut, setAudioTracks, setSelectedAudioTrack);
                 markFirstFrameLoaded();
                 if (isIOS) playerChannel.readyState(videoElement.readyState);
             };
@@ -853,7 +852,7 @@ export default function VideoPlayer({
             } else {
                 videoElement.onloadeddata = handleLoadedData;
                 videoElement.ondurationchange = () =>
-                    notifyReady(videoElement, playerChannel, setAudioTracks, setSelectedAudioTrack);
+                    notifyReady(videoElement, playerChannel, popOut, setAudioTracks, setSelectedAudioTrack);
             }
 
             videoElement.oncanplay = () => {
@@ -868,7 +867,7 @@ export default function VideoPlayer({
 
             if (isMobile) videoElement.volume = 1; // Force volume to 1 on mobile - users can control device volume
         },
-        [clock, playerChannel]
+        [clock, playerChannel, popOut]
     );
 
     const updateSubtitlesWithOffset = useCallback((offset: number, notifyPlayer: boolean, notificationKey: string) => {
@@ -1241,7 +1240,7 @@ export default function VideoPlayer({
         playerChannel.onClose(() => {
             asbTrace('playback/video-player', 'Received player-channel close command');
             playerChannel.close();
-            window.close();
+            if (popOut) window.close();
         });
 
         playerChannel.onSubtitleSource((update) => {
@@ -1330,6 +1329,7 @@ export default function VideoPlayer({
         canSeek,
         clock,
         playerChannel,
+        popOut,
         requestFullscreen,
         togglePlaybackMode,
         updatePlaybackRate,
@@ -2471,6 +2471,7 @@ export default function VideoPlayer({
 
     useSwipe({
         onSwipe: handleSwipe,
+        target: containerRef,
         distance: 50,
         ms: 500,
         enabled: !playModeSelectorOpen,
@@ -2479,7 +2480,7 @@ export default function VideoPlayer({
     const isPausedDueToHoverRef = useRef<boolean>(undefined);
 
     const hoveredToken = useMemo(() => new HoveredToken(), []);
-    useEffect(() => (hasSubtitles ? bindNativeTokenSelection(document) : undefined), [hasSubtitles]);
+    useEffect(() => (popOut && hasSubtitles ? bindNativeTokenSelection(document) : undefined), [popOut, hasSubtitles]);
 
     const handleSubtitleMouseOver = useCallback(
         (e: React.MouseEvent) => {
@@ -2696,9 +2697,11 @@ export default function VideoPlayer({
     return (
         <div
             ref={containerRef}
+            data-asb-video-player
             style={
                 {
-                    '--asb-video-width': `${windowWidth}px`,
+                    '--asb-video-width': '100cqw',
+                    height: popOut ? '100dvh' : '100%',
                 } as React.CSSProperties
             }
             onClick={isMobile ? handleContainerClick : undefined}
@@ -2868,7 +2871,7 @@ export default function VideoPlayer({
                 pictureInPicture={pictureInPicture}
                 popOut={popOut}
                 volumeEnabled={!isMobile}
-                popOutEnabled={!isMobile}
+                popOutEnabled={!isMobile && import.meta.env.VITE_NIMI_CARRIER !== 'managed-web'}
                 playModeEnabled={!isMobile && hasSubtitles}
                 playModes={playModes}
                 previewEnabled={settings.thumbnailPreview}

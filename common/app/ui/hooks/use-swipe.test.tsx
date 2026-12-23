@@ -10,12 +10,17 @@ import type { Direction } from '@project/common/app/ui/hooks/use-swipe';
 let root: Root;
 let container: HTMLDivElement;
 
-const dispatchTouch = (type: 'touchstart' | 'touchend', clientX: number, clientY: number) => {
+const dispatchTouch = (
+    type: 'touchstart' | 'touchend',
+    clientX: number,
+    clientY: number,
+    target: EventTarget = document
+) => {
     const event = new Event(type, { bubbles: true }) as TouchEvent;
     Object.defineProperty(event, 'changedTouches', {
         value: [{ clientX, clientY }],
     });
-    document.dispatchEvent(event);
+    target.dispatchEvent(event);
 };
 
 beforeEach(() => {
@@ -32,6 +37,26 @@ afterEach(async () => {
 });
 
 describe('useSwipe', () => {
+    it('keeps swipes in the subtitle list separate from the inline video', async () => {
+        const onSwipe = vi.fn();
+        const target = React.createRef<HTMLDivElement>();
+        const Harness = () => {
+            useSwipe({ onSwipe, target, distance: 50, ms: 500 });
+            return (
+                <div ref={target}>
+                    <video />
+                </div>
+            );
+        };
+        await act(async () => root.render(<Harness />));
+        dispatchTouch('touchstart', 200, 100, container);
+        dispatchTouch('touchend', 100, 100);
+        expect(onSwipe).not.toHaveBeenCalled();
+        dispatchTouch('touchstart', 200, 100, container.querySelector('video')!);
+        dispatchTouch('touchend', 100, 100);
+        expect(onSwipe).toHaveBeenCalledExactlyOnceWith('left');
+    });
+
     it('detects left and right swipes without re-rendering the component on touch', async () => {
         const swipes: Direction[] = [];
         let renderCount = 0;

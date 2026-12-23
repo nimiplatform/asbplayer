@@ -1,4 +1,5 @@
 import { useEffect, useRef, useCallback } from 'react';
+import type { RefObject } from 'react';
 
 export type Direction = 'left' | 'right';
 
@@ -10,12 +11,14 @@ interface Touch {
 
 export const useSwipe = ({
     onSwipe,
+    target,
     rect,
     distance,
     ms,
     enabled = true,
 }: {
     onSwipe: (direction: Direction) => void;
+    target?: RefObject<HTMLElement | null>;
     rect?: DOMRect;
     distance: number;
     ms: number;
@@ -40,6 +43,7 @@ export const useSwipe = ({
         }
 
         const onTouchStart = (e: TouchEvent) => {
+            if (target && !target.current?.contains(e.target as Node)) return;
             const x = e.changedTouches[0].clientX;
             const y = e.changedTouches[0].clientY;
 
@@ -76,5 +80,5 @@ export const useSwipe = ({
             document.removeEventListener('touchstart', onTouchStart);
             document.removeEventListener('touchend', onTouchEnd);
         };
-    }, [distance, enabled, ms, onSwipe, insideRect]);
+    }, [distance, enabled, ms, onSwipe, insideRect, target]);
 };

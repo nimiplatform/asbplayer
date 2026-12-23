@@ -6,9 +6,11 @@ import { createRoot } from 'react-dom/client';
 import { HttpFetcher } from '@project/common';
 import WebsiteApp from './components/WebsiteApp';
 
-// Local video playback mounts this entry in an inner iframe with `?video=...`.
-// Hide the embedded iframe's shell handle so only the top-level App window displays `<nimi-shell>`.
-if (new URLSearchParams(window.location.search).has('video')) {
+// The main window owns Nimi Center while the Web player is popped out.
+if (
+    import.meta.env.VITE_NIMI_CARRIER === 'web' &&
+    new URLSearchParams(window.location.search).get('popout') === 'true'
+) {
     const shell = document.querySelector('nimi-shell');
     if (shell instanceof HTMLElement) {
         shell.setAttribute('hide-handle', '');

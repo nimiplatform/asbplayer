@@ -131,43 +131,19 @@ const useContentStyles = makeStyles<Theme, ContentProps>((theme) => ({
     }),
 }));
 
-interface RenderVideoProps {
+type PopOutVideoProps = Omit<ComponentProps<typeof VideoPlayer>, 'channel' | 'videoFile' | 'popOut'> & {
     searchParams: URLSearchParams;
-    artworkUrl: string;
-    supportsDictionaryPlayback: boolean;
-    settingsProvider: SettingsProvider;
-    settings: AsbplayerSettings;
-    extension: ChromeExtension;
-    miningContext: MiningContext;
-    ankiDialogOpen: boolean;
-    seekRequest?: SeekRequest;
-    onAnkiDialogRequest: (
-        videoFileUrl: string,
-        videoFileName: string,
-        transcodedAudio: FileModel['transcodedAudio'],
-        selectedAudioTrack: string | undefined,
-        playbackRate: number,
-        subtitle: SubtitleModel,
-        surroundingSubtitles: SubtitleModel[],
-        cardTextFieldValues: CardTextFieldValues,
-        timestamp: number
-    ) => void;
-    onSettingsChanged: (settings: Partial<AsbplayerSettings>) => void;
-    profile?: string;
-    onAnkiDialogRewind: () => void;
-    onError: (error: string) => void;
-}
+};
 
-function RenderVideo({ searchParams, ...props }: RenderVideoProps) {
+function PopOutVideo({ searchParams, ...props }: PopOutVideoProps) {
     const videoFile = searchParams.get('video')!;
     const channel = searchParams.get('channel')!;
-    const popOut = searchParams.get('popout')! === 'true';
 
     useEffect(() => {
         addBlobUrl(videoFile);
     }, [videoFile]);
 
-    return <VideoPlayer videoFile={videoFile} channel={channel} popOut={popOut} {...props} />;
+    return <VideoPlayer videoFile={videoFile} channel={channel} popOut {...props} />;
 }
 
 interface ContentProps {
@@ -307,18 +283,17 @@ function App({
     const theme = useMemo<Theme>(() => createTheme(settings.themeType), [settings.themeType]);
     const anki = useAnki({ settings, fetcher });
     const searchParams = useMemo(() => new URLSearchParams(location.search), []);
-    const inVideoPlayer = useMemo(() => searchParams.get('video') !== null, [searchParams]);
+    const inVideoPlayer =
+        import.meta.env.VITE_NIMI_CARRIER === 'web' &&
+        searchParams.get('popout') === 'true' &&
+        searchParams.has('video');
     const externalCommands = useAppExternalCommands({ settings, extension, inVideoPlayer });
     const [videoFullscreen, setVideoFullscreen] = useState<boolean>(false);
     const keyBinder = useAppKeyBinder(settings.keyBindSet, extension);
-    const videoFrameRef = useRef<HTMLIFrameElement>(null);
     const videoChannelRef = useRef<VideoChannel>(null);
     const [videoPlayerSeekRequest, setVideoPlayerSeekRequest] = useState<SeekRequest>();
     const [width] = useWindowSize(!inVideoPlayer);
     const [nimiLabOpen, setNimiLabOpen] = useState<boolean>(false);
-    const drawerRatio = videoFrameRef.current ? 0.2 : 0.3;
-    const minDrawerSize = nimiLabOpen ? 380 : videoFrameRef.current ? 150 : 300;
-    const drawerWidth = Math.max(minDrawerSize, width * drawerRatio);
     const copyHistoryRepository = useMemo(() => {
         if (extension.supportsCopyHistoryRequest) {
             return new ExtensionBridgedCopyHistoryRepository(extension);
@@ -389,7 +364,10 @@ function App({
     const handleSourcesApplied = useCallback(
         ({ newVideo, loadingSources, resetJumpToSubtitle }: SourcesAppliedEvent) => {
             if (resetJumpToSubtitle) setJumpToSubtitle(undefined);
-            if (newVideo) setTab(undefined);
+            if (newVideo) {
+                setTab(undefined);
+                setVideoPlayerSeekRequest(undefined);
+            }
             setLoadingSources(loadingSources);
         },
         []
@@ -408,6 +386,10 @@ function App({
         onError: handleError,
     });
     const { subtitleFileNames } = sources;
+    const inlineVideo = Boolean(sources.videoFile && !videoPopOut);
+    const drawerRatio = inlineVideo ? 0.2 : 0.3;
+    const minDrawerSize = nimiLabOpen ? 380 : inlineVideo ? 150 : 300;
+    const drawerWidth = Math.max(minDrawerSize, width * drawerRatio);
     const fileName = subtitleFileNames.map((name) => name.replace(fileExtensionPattern, '')).find(Boolean);
     useEffect(() => {
         if (!sources.videoFile) {
@@ -1665,8 +1647,22 @@ function App({
 
     const loading = loadingSources.length !== 0;
     const nothingLoaded =
-        tab === undefined &&
-        ((loading && !videoFrameRef.current) || (sources.subtitleTracks.length === 0 && !sources.videoFile));
+        tab === undefined && ((loading && !inlineVideo) || (sources.subtitleTracks.length === 0 && !sources.videoFile));
+    const videoPlayerProps = {
+        supportsDictionaryPlayback,
+        artworkUrl: logoUrl,
+        settingsProvider,
+        settings,
+        extension,
+        miningContext,
+        ankiDialogOpen,
+        seekRequest: videoPlayerSeekRequest,
+        onSettingsChanged,
+        profile,
+        onAnkiDialogRequest: handleAnkiDialogRequestFromVideoPlayer,
+        onAnkiDialogRewind: handleAnkiDialogRewindFromVideoPlayer,
+        onError: handleError,
+    };
     const lastSelectedAnkiExportMode =
         !extension.installed || extension.supportsLastSelectedAnkiExportModeSetting
             ? settings.lastSelectedAnkiExportMode
@@ -1689,22 +1685,7 @@ function App({
                     )}
                     {inVideoPlayer ? (
                         <>
-                            <RenderVideo
-                                supportsDictionaryPlayback={supportsDictionaryPlayback}
-                                artworkUrl={logoUrl}
-                                searchParams={searchParams}
-                                settingsProvider={settingsProvider}
-                                settings={settings}
-                                extension={extension}
-                                miningContext={miningContext}
-                                ankiDialogOpen={ankiDialogOpen}
-                                seekRequest={videoPlayerSeekRequest}
-                                onSettingsChanged={onSettingsChanged}
-                                profile={profile}
-                                onAnkiDialogRequest={handleAnkiDialogRequestFromVideoPlayer}
-                                onAnkiDialogRewind={handleAnkiDialogRewindFromVideoPlayer}
-                                onError={handleError}
-                            />
+                            <PopOutVideo searchParams={searchParams} {...videoPlayerProps} />
                             {ankiDialogCard && (
                                 <AnkiDialog
                                     open={ankiDialogOpen}
@@ -1967,7 +1948,16 @@ function App({
                                     jumpToSubtitle={jumpToSubtitle}
                                     onJumpToSubtitleHandled={handleJumpToSubtitleHandled}
                                     rewindSubtitle={rewindSubtitle}
-                                    videoFrameRef={videoFrameRef}
+                                    renderVideo={(videoFile, channel, roomForSubtitles) => (
+                                        <VideoPlayer
+                                            key={channel}
+                                            {...videoPlayerProps}
+                                            videoFile={videoFile}
+                                            channel={channel}
+                                            popOut={false}
+                                            roomForSubtitles={roomForSubtitles}
+                                        />
+                                    )}
                                     videoChannelRef={videoChannelRef}
                                     extension={extension}
                                     drawerOpen={effectiveDrawerOpen}

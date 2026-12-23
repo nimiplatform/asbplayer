@@ -102,11 +102,6 @@ import { useTranscodedAudio } from '@project/common/app/ui/hooks/use-transcoded-
 import { clampAudioSeekMs } from '@project/common/audio-transcode/streaming-audio';
 import type { AudioTranscodeHost } from '@project/common/audio-transcode';
 import useSnackbar from '@project/common/ui/hooks/use-snackbar';
-import {
-    claimTokenSelectionFocus,
-    releaseTokenSelectionFocus,
-    restoreClaimedTokenSelectionFocus,
-} from '@project/common/app/ui/hooks/use-token-selection';
 
 const minVideoPlayerWidth = 300;
 const subtitleCollectionOptions = { returnLastShown: true, returnNextToShow: true, showingCheckRadiusMs: 150 };
@@ -119,12 +114,6 @@ const useStyles = makeStyles(() => ({
     container: {
         width: '100%',
         height: '100%',
-    },
-    videoFrame: {
-        width: '100%',
-        height: '100%',
-        border: 0,
-        display: 'block',
     },
 }));
 
@@ -170,7 +159,7 @@ interface PlayerProps {
     keyBinder: KeyBinder;
     extension: ChromeExtension;
     supportsDictionaryPlayback: boolean;
-    videoFrameRef?: MutableRefObject<HTMLIFrameElement | null>;
+    renderVideo?: (videoFile: string, channel: string, roomForSubtitles: boolean) => React.ReactNode;
     videoChannelRef?: MutableRefObject<VideoChannel | null>;
     drawerOpen: boolean;
     appBarHidden: boolean;
@@ -275,7 +264,7 @@ function PlayerComponent(
         keyBinder,
         extension,
         supportsDictionaryPlayback,
-        videoFrameRef,
+        renderVideo,
         videoChannelRef,
         drawerOpen,
         appBarHidden,
@@ -359,7 +348,11 @@ function PlayerComponent(
     });
     const [audioTracks, setAudioTracks] = useState<AudioTrackModel[]>();
     const [selectedAudioTrack, setSelectedAudioTrack] = useState<string>();
-    const [channelId, setChannelId] = useState<string>();
+    const [videoSession, setVideoSession] = useState<{ id: string; url: string; popOut: boolean }>();
+    const channelId =
+        videoSession && videoSession.url === videoFileUrl && videoSession.popOut === videoPopOut
+            ? videoSession.id
+            : undefined;
     const [channel, setChannel] = useState<VideoChannel>();
     const videoDurationRef = useRef<number>(0);
     const channelRef = useRef<VideoChannel>(undefined);
@@ -828,6 +821,7 @@ function PlayerComponent(
             if (videoChannelRef) videoChannelRef.current = null;
             videoDurationRef.current = 0;
             setChannel(undefined);
+            setVideoSession(undefined);
             setAudioTracks(undefined);
             setSelectedAudioTrack(undefined);
             return;
@@ -845,9 +839,10 @@ function PlayerComponent(
         if (videoFile) {
             const channelId = uuidv4();
             channel = new VideoChannel(new BroadcastChannelVideoProtocol(channelId));
-            setChannelId(channelId);
+            setVideoSession({ id: channelId, url: videoFileUrl!, popOut: videoPopOut });
             onLoaded([videoFile.file]);
         } else {
+            setVideoSession(undefined);
             channel = new VideoChannel(new ChromeTabVideoProtocol(tabId!, tabSrc!, extension));
             channel.init();
         }
@@ -864,28 +859,7 @@ function PlayerComponent(
             clock.setTime(0, { paused: true });
             channel.close();
         };
-    }, [clock, videoPopOut, videoFile, tabId, tabSrc, extension, videoChannelRef, onLoaded]);
-
-    useEffect(() => {
-        if (!channel || !videoFrameRef) return;
-
-        const frame = videoFrameRef.current;
-        if (!frame) return;
-
-        channel.onTokenSelectionFocus = () => claimTokenSelectionFocus(frame);
-        const restoreVideoFocus = () => {
-            requestAnimationFrame(() => {
-                if (restoreClaimedTokenSelectionFocus(frame)) frame.contentWindow?.focus();
-            });
-        };
-        window.addEventListener('focus', restoreVideoFocus);
-
-        return () => {
-            channel.onTokenSelectionFocus = null;
-            window.removeEventListener('focus', restoreVideoFocus);
-            releaseTokenSelectionFocus(frame);
-        };
-    }, [channel, videoFrameRef]);
+    }, [clock, videoPopOut, videoFile, videoFileUrl, tabId, tabSrc, extension, videoChannelRef, onLoaded]);
 
     useEffect(() => {
         if (tab) {
@@ -1092,8 +1066,7 @@ function PlayerComponent(
         () => channel?.onReady(() => channel?.hideSubtitlePlayerToggle(hideSubtitlePlayer)),
         [channel, hideSubtitlePlayer]
     );
-    // Sent over the channel rather than as an iframe query parameter: changing the iframe src
-    // unloads the player frame, which the outer frame treats as the video being closed.
+    // Update the active player without replacing the video when conversion progresses.
     useEffect(() => {
         if (channel === undefined) return;
 
@@ -1313,15 +1286,16 @@ function PlayerComponent(
 
     useEffect(() => {
         if (videoPopOut && videoFileUrl && channelId) {
-            window.open(
+            const popup = window.open(
                 origin + '?video=' + encodeURIComponent(videoFileUrl) + '&channel=' + channelId + '&popout=true',
                 'asbplayer-video-' + videoFileUrl,
                 'resizable,width=800,height=450'
             );
+            if (!popup) onVideoPopOut();
         }
 
         setLastJumpToTopTimestamp(Date.now());
-    }, [videoPopOut, channelId, videoFileUrl, videoFrameRef, videoChannelRef, origin]);
+    }, [videoPopOut, channelId, videoFileUrl, onVideoPopOut, origin]);
 
     const handlePlay = useCallback(() => play(clock, mediaAdapter, true), [clock, mediaAdapter, play]);
     const handlePause = useCallback(() => pause(clock, mediaAdapter, true), [clock, mediaAdapter]);
@@ -1876,22 +1850,11 @@ function PlayerComponent(
                         }
                     >
                         {statisticsOverlay}
-                        <iframe
-                            ref={videoFrameRef}
-                            className={classes.videoFrame}
-                            style={{
-                                pointerEvents: subtitlePlayerResizing ? 'none' : 'auto',
-                            }}
-                            src={
-                                origin +
-                                '?video=' +
-                                encodeURIComponent(videoFileUrl!) +
-                                '&channel=' +
-                                channelId +
-                                '&popout=false'
-                            }
-                            title="asbplayer"
-                        />
+                        {channelId && (
+                            <div style={{ height: '100%', pointerEvents: subtitlePlayerResizing ? 'none' : 'auto' }}>
+                                {renderVideo?.(videoFileUrl!, channelId, !notEnoughSpaceForSubtitlePlayer)}
+                            </div>
+                        )}
                     </Grid>
                 )}
 
