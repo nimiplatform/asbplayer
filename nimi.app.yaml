@@ -8,10 +8,10 @@ carriers:
 locales:
   en:
     display_name: asbplayer
-    summary: Local-first video and audio subtitle player for language immersion and sentence mining, with AI subtitle tutoring, optional AI transcription, and Nimi PC study decks.
+    summary: Open a local subtitle file, jump to individual lines and tailor the text for reading. Download a timed SRT to keep practicing.
   zh:
     display_name: asbplayer 字幕精听工坊
-    summary: 本地优先的音视频字幕精听与生词采句工坊，支持 AI 字幕精讲与制卡、可选 AI 语音转写字幕及 Nimi PC 生词卡组同步。
+    summary: 打开本地字幕，按时间跳到想练的一句，调整文字样式，再下载带时间码的 SRT。
 surface_tone: auto
 access_mode: guest-preview
 public_slug: asbplayer
@@ -53,6 +53,78 @@ local_development:
     command: pnpm run dev:web
     local_port: 4419
 metadata:
+  storefront:
+    schema_version: 2
+    default_locale: en
+    primary_genre: research-learning
+    secondary_genres:
+      - video-media
+    tag_ids:
+      - learning
+      - text
+      - video
+      - local-first
+    brand:
+      accent_color: "#CB1461"
+      surface_tone: dark
+    locales:
+      en:
+        tagline: Practice a conversation one line at a time
+        highlights:
+          - id: appearance-tip
+            title: Take your cues with you
+            description: Download an SRT file with the dialogue and its time codes for your next study session.
+            showcase_id: appearance
+      zh:
+        tagline: 跟着时间轴逐句练习对话
+        highlights:
+          - id: appearance-tip
+            title: 带走练习字幕
+            description: 下载包含台词和时间码的 SRT 文件，下次练习时可以继续使用。
+            showcase_id: appearance
+    media:
+      capsule_wide:
+        default: assets/storefront/wide.png
+        alt:
+          en: asbplayer with a pink waveform and subtitle cues on a dark timeline
+          zh: asbplayer 标志旁的粉色波形与字幕时间轴
+      hero_banner:
+        default: assets/storefront/wide.png
+        alt:
+          en: asbplayer with a pink waveform and subtitle cues on a dark timeline
+          zh: asbplayer 标志旁的粉色波形与字幕时间轴
+        focal_point:
+          x: 0.5
+          y: 0.5
+      showcase:
+        - id: cues
+          kind: poster
+          target_carrier: hosted-web
+          is_fictional_sample: true
+          default: assets/storefront/cues.png
+          title:
+            en: Find a line
+            zh: 定位一句话
+          caption:
+            en: Select a cue to jump to its start time. The highlighted line helps you follow a conversation as it plays.
+            zh: 选择某行字幕就能跳到对应时间。跟着高亮行阅读对话，随时回看上一句。
+          alt:
+            en: Sample dialogue from To the Harbor with the fourth subtitle selected at 16 seconds
+            zh: 示例对话 To the Harbor 中，第 16 秒的第四句字幕已高亮
+        - id: appearance
+          kind: poster
+          target_carrier: hosted-web
+          is_fictional_sample: true
+          default: assets/storefront/appearance.png
+          title:
+            en: Make subtitles easier to read
+            zh: 调出易读的字幕
+          caption:
+            en: Preview the font size, weight and outline under Subtitle Appearance. Check which subtitle tracks the changes will affect.
+            zh: 在字幕外观设置里预览字号、粗细和描边，调整前先确认改动会应用到哪些字幕轨。
+          alt:
+            en: Subtitle Appearance settings with a sample text preview and controls for color, size and outline
+            zh: 字幕外观设置显示示例文字、颜色、字号和描边选项
   release_notes: NIMI_RELEASE_NOTES.md
   icon: assets/icon.png
   homepage_url: https://github.com/nimiplatform/asbplayer
