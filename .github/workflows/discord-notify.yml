@@ -99,6 +99,7 @@ jobs:
     extension-release:
         name: Release
         if: >-
+            github.repository != 'nimiplatform/asbplayer' &&
             github.event_name == 'release' &&
             !github.event.release.prerelease
         runs-on: ubuntu-latest
