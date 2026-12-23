@@ -34,6 +34,7 @@ export default defineConfig(async ({ mode, isPreview }) => {
         define: {
             ...ffmpeg.define,
             'import.meta.env.VITE_NIMI_MODE': JSON.stringify('1'),
+            'import.meta.env.VITE_NIMI_CARRIER': JSON.stringify(isWebCarrier ? 'web' : 'managed-web'),
         },
         resolve: {
             tsconfigPaths: true,

@@ -3,7 +3,7 @@ import { useMediaSources } from '@project/common/app/ui/hooks/use-media-sources'
 import type { SourcesAppliedEvent } from '@project/common/app/services/media-sources-controller';
 import project from '@project/common/project';
 import { docsUrl } from '@project/common/util/project';
-import { asbError, asbWarn } from '@project/common/util/log';
+import { asbError } from '@project/common/util/log';
 import { clipboardWrite } from '@project/common/util/clipboard';
 import type { AudioTranscodeHost } from '@project/common/audio-transcode';
 import { humanReadableTime, download, extractText, timeDurationDisplay } from '@project/common/util';
@@ -79,7 +79,7 @@ import type { LoadSubtitlesCommand } from '@project/common/external-commands';
 import { localMediaId } from '@project/common/external-commands/media';
 import { ExtensionBridgedCopyHistoryRepository } from '@project/common/app/services/extension-bridged-copy-history-repository';
 import { IndexedDBCopyHistoryRepository } from '@project/common/copy-history';
-import { supportsFileSystemAccess, showFilePicker, resolveFiles } from '@project/common/file-system-access';
+import { extractDropFileHandles, openLocalFiles } from '@project/client/src/services/local-files';
 import { isAndroid, isMobile } from 'react-device-detect';
 import type { GlobalState } from '@project/common/global-state';
 import mp3WorkerFactory from '@project/common/audio-clip/mp3-encoder-worker.ts?worker';
@@ -101,14 +101,7 @@ import VideoDataSyncDialog from '@project/common/ui/components/VideoDataSyncDial
 import type { FileWithId } from '@project/common/file-selector';
 import { DefaultFileSelector } from '@project/common/file-selector';
 import type { MediaSourceFile, SubscribeToFileLaunches } from '@project/common/media-sources';
-import {
-    MediaSources,
-    decodeSubtitleSourceFiles,
-    audioExtensions,
-    videoExtensions,
-    subtitleExtensions,
-    inputAcceptFileExtensions,
-} from '@project/common/media-sources';
+import { MediaSources, decodeSubtitleSourceFiles, inputAcceptFileExtensions } from '@project/common/media-sources';
 
 const extensionUrl = isFirefox
     ? isAndroid
@@ -137,43 +130,6 @@ const useContentStyles = makeStyles<Theme, ContentProps>((theme) => ({
         marginRight: drawerWidth,
     }),
 }));
-
-async function extractDropFileHandles(items: DataTransferItemList): Promise<FileSystemFileHandle[] | undefined> {
-    if (!window.isSecureContext) return; // Chromium error due to getAsFileSystemHandle: RESULT_CODE_KILLED_BAD_MESSAGE
-    const handlePromises: Promise<any>[] = [];
-
-    for (let i = 0; i < items.length; ++i) {
-        const item = items[i];
-        if (item.kind !== 'file') {
-            continue;
-        }
-
-        // Persist dropped handles only when the browser exposes getAsFileSystemHandle.
-        const getAsFileSystemHandle = (item as any).getAsFileSystemHandle as (() => Promise<any>) | undefined;
-        if (typeof getAsFileSystemHandle !== 'function') {
-            return undefined;
-        }
-
-        // Capture handle promises synchronously before DataTransfer gets cleared.
-        handlePromises.push(getAsFileSystemHandle.call(item));
-    }
-
-    const handles: FileSystemFileHandle[] = [];
-    for (const handlePromise of handlePromises) {
-        try {
-            const handle = await handlePromise;
-            if (handle?.kind === 'file') {
-                handles.push(handle as FileSystemFileHandle);
-            }
-        } catch (e) {
-            // Best-effort only; if handle access fails, keep loading dropped files normally.
-            asbWarn('app/files', 'Failed to read dropped file handle:', e);
-            return undefined;
-        }
-    }
-
-    return handles;
-}
 
 interface RenderVideoProps {
     searchParams: URLSearchParams;
@@ -1389,36 +1345,12 @@ function App({
     );
 
     const handleFileSelector = useCallback(
-        async ({ forDraft }: { forDraft: boolean }) => {
-            if (!supportsFileSystemAccess()) {
-                if (forDraft) {
-                    mediaSourcesController.beginDraftFileInputRequest();
-                    draftFileInputRef.current?.click();
-                } else {
-                    fileInputRef.current?.click();
-                }
-                return;
-            }
-
-            const signal = mediaSourcesController.fileRequestSignal({ forDraft });
-            try {
-                const handles = await showFilePicker({
-                    videoExtensions: [...videoExtensions],
-                    audioExtensions: [...audioExtensions],
-                    subtitleExtensions: [...subtitleExtensions],
-                });
-                if (!handles || handles.length === 0) return;
-
-                const { files } = await resolveFiles(handles);
-                const resolvedIds = new Set(files.map(({ id }) => id));
-                const resolvedHandles = handles.filter(({ id }) => resolvedIds.has(id));
-
-                return await mediaSourcesController.acceptFileRequest(files, resolvedHandles, { forDraft, signal });
-            } catch (e) {
-                asbError('app/files', 'Failed to pick files via File System Access API:', e);
-                handleError(e);
-            }
-        },
+        ({ forDraft }: { forDraft: boolean }) =>
+            openLocalFiles(mediaSourcesController, {
+                forDraft,
+                input: forDraft ? draftFileInputRef.current : fileInputRef.current,
+                onError: handleError,
+            }),
         [mediaSourcesController, handleError]
     );
 

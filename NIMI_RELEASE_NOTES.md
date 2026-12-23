@@ -1,3 +1,3 @@
-# asbplayer 1.25.1 for Nimi
+# asbplayer 1.25.2 for Nimi
 
-Subtitle study tools check the current Nimi session before using a connected PC. Signing out ends access to the previous workspace.
+In Nimi Home, you can open local subtitles from Browse or Load Subtitles and drop files directly into the player. In the browser, asbplayer now tells you which files it could not open and loads the rest.
