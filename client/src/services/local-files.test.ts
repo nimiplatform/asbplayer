@@ -45,6 +45,39 @@ it('requests dropped handles only on the Web', async () => {
     expect(await extractDropFileHandles(items)).toEqual([handle]);
 });
 
+it('keeps imported files when multiple Web drop handles reject and saves none of the handles', async () => {
+    vi.stubGlobal('isSecureContext', true);
+    vi.stubEnv('VITE_NIMI_CARRIER', 'web');
+    const { controller, onError } = setup();
+    const files = ['one', 'two', 'three'].map((id) => ({ id, file: new File(['subtitle'], id + '.srt') }));
+    const requests: string[] = [];
+    const items = files.map(({ id, file }) => ({
+        kind: 'file',
+        getAsFileSystemHandle: async () => {
+            requests.push(id);
+            if (id !== 'one') throw new DOMException('Denied ' + id, 'NotAllowedError');
+            return { kind: 'file', name: file.name };
+        },
+    })) as unknown as DataTransferItemList;
+    expect(controller.importManualFiles(files)).toBe(true);
+    const pending = extractDropFileHandles(items);
+    expect(requests).toEqual(['one', 'two', 'three']);
+    await controller.rememberDroppedHandles(files, pending);
+    expect(await pending).toBeUndefined();
+    expect(controller.getState().sources.subtitleFileNames).toEqual(['one.srt', 'two.srt', 'three.srt']);
+    expect(onError).not.toHaveBeenCalled();
+});
+
+it('does not retain a partial set of Web drop handles when one item has no file handle', async () => {
+    vi.stubGlobal('isSecureContext', true);
+    vi.stubEnv('VITE_NIMI_CARRIER', 'web');
+    const items = [
+        { kind: 'file', getAsFileSystemHandle: async () => ({ kind: 'file', name: 'one.srt' }) },
+        { kind: 'file', getAsFileSystemHandle: async () => null },
+    ] as unknown as DataTransferItemList;
+    expect(await extractDropFileHandles(items)).toBeUndefined();
+});
+
 it('opens readable Web files and names any unreadable selections', async () => {
     vi.stubEnv('VITE_NIMI_CARRIER', 'web');
     const { controller, onError, input, clicked, picker } = setup();

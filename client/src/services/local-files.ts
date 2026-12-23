@@ -43,38 +43,14 @@ export async function openLocalFiles(
 
 export async function extractDropFileHandles(items: DataTransferItemList): Promise<FileSystemFileHandle[] | undefined> {
     if (import.meta.env.VITE_NIMI_CARRIER === 'managed-web' || !window.isSecureContext) return;
-    const handlePromises: Promise<FileSystemHandle | null>[] = [];
-
-    for (let i = 0; i < items.length; ++i) {
-        const item = items[i] as DataTransferItem & {
-            getAsFileSystemHandle?: () => Promise<FileSystemHandle | null>;
-        };
-        if (item.kind !== 'file') {
-            continue;
-        }
-
-        // Persist dropped handles only when the browser exposes getAsFileSystemHandle.
-        if (typeof item.getAsFileSystemHandle !== 'function') {
-            return undefined;
-        }
-
-        // Capture handle promises synchronously before DataTransfer gets cleared.
-        handlePromises.push(item.getAsFileSystemHandle());
+    type DropItem = DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> };
+    const files: DropItem[] = Array.from(items).filter((item) => item.kind === 'file');
+    try {
+        // Request all handles before DataTransfer is cleared and observe every rejection together.
+        const handles = await Promise.all(files.map(async (item) => item.getAsFileSystemHandle?.()));
+        if (handles.every((handle): handle is FileSystemFileHandle => handle?.kind === 'file')) return handles;
+    } catch (e) {
+        // A failed handle only prevents restoring this drop. The files are already imported.
+        asbWarn('app/files', 'Failed to read dropped file handle:', e);
     }
-
-    const handles: FileSystemFileHandle[] = [];
-    for (const handlePromise of handlePromises) {
-        try {
-            const handle = await handlePromise;
-            if (handle?.kind === 'file') {
-                handles.push(handle as FileSystemFileHandle);
-            }
-        } catch (e) {
-            // Best-effort only; if handle access fails, keep loading dropped files normally.
-            asbWarn('app/files', 'Failed to read dropped file handle:', e);
-            return undefined;
-        }
-    }
-
-    return handles;
 }
