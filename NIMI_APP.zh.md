@@ -15,4 +15,4 @@
 
 ## 帮助与源码
 
-[反馈问题](https://github.com/nimiplatform/asbplayer/issues) · [Nimi 适配源码](https://github.com/nimiplatform/asbplayer) · [上游项目](https://github.com/asbplayer/asbplayer)
+[反馈问题](https://github.com/nimiplatform/nimi/issues) · [Nimi 适配源码](https://github.com/nimiplatform/asbplayer) · [上游项目](https://github.com/asbplayer/asbplayer)

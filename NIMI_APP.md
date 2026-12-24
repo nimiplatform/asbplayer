@@ -15,4 +15,4 @@ Optional tutoring, transcription and PC storage need a Nimi connection. Transcri
 
 ## Help and source
 
-[Get help](https://github.com/nimiplatform/asbplayer/issues) · [Nimi adaptation](https://github.com/nimiplatform/asbplayer) · [Upstream project](https://github.com/asbplayer/asbplayer)
+[Get help](https://github.com/nimiplatform/nimi/issues) · [Nimi adaptation](https://github.com/nimiplatform/asbplayer) · [Upstream project](https://github.com/asbplayer/asbplayer)
